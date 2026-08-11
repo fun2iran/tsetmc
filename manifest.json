@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "داشبورد بازار TSETMC",
+  "version": "1.0.0",
+  "description": "داشبورد تحلیل بازار بورس تهران - نقشه بازار، صف‌ها، ارزش معاملات",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://tsetmc.com/*",
+        "https://www.tsetmc.com/*",
+        "https://old.tsetmc.com/*",
+        "http://tsetmc.com/*",
+        "http://www.tsetmc.com/*",
+        "http://old.tsetmc.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ]
+}

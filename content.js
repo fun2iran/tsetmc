@@ -50,21 +50,22 @@ var CFG={
 sizeBy:'realbuy',colorBy:'plp',colorRange:'auto',customRange:5,
 showPercent:true,showSectorLabel:true,minCellPx:4,minValue:0,
 sectorFilter:'',refreshMs:2000,gap:1,viewMode:'normal',queueMode:'all',
-groupMode:'grouped',sortBySize:false,sortByColor:false,
-intradayMode:'percent',mcapMode:'daily',removeOutliers:false,removeMcapOutliers:false
+groupMode:'grouped',sortBySize:false,sortByColor:false,reverseSize:false,
+intradayMode:'percent',mcapMode:'daily',removeOutliers:false,removeMcapOutliers:false,
+intradayLogY:false
 };
 var ST={
 visible:true,minimized:false,fullscreen:false,
 data:[],sectors:{},sectorMap:{},maxVal:3,
 lastRender:0,lastValueRender:0,lastWatchRender:0,lastQWatchRender:0,
-lastTVRender:0,lastTV2Render:0,
+lastTVRender:0,lastTV2Render:0,last6MinSave:0,
 dragStart:null,timer:null,saveTimer:null,
 activeTab:'map',valueClosedDone:false,
 snapshot:null,snapshotTime:null,snapMode:'normal',
-queueMax:{},alertLevel:null,sectorZoom:null,
+queueMax:{},alertLevel:null,alertedChannels:[],sectorZoom:null,
 storagePrefix:'tsehm_',
 siteFilterState:{saham:true,paye:true,hagh:false,oragh:false,ekhtiar:false,ati:false,sandoogh:false,kala:false,tal:false,energy:false,housing:false},
-hiddenSectors:[],usdRate:DEFAULT_USD_RATE,
+hiddenSectors:[],hiddenSymbols:[],usdRate:DEFAULT_USD_RATE,
 intraPts:[],intraHover:null,
 symHistory:{},watchlist:[],watchNotifs:{},watchThresholds:{},
 qwatchExcludedBuy:[],qwatchExcludedSell:[],qwatchMode:'falling',qwatchLastHash:'',
@@ -73,7 +74,8 @@ notifSettings:{enabled:true,sound:true,browserNotif:false,soundType:'classic',qu
 lastAutoSnap:0,lastAutoSnapCheck:0,lastTval:0,lastHistRec:0,lastTVCalc:0,
 modalOpen:false,modalSelection:[],tvList:[],
 intradayCache:null,intradayCacheTime:0,
-tv2Symbols:null,lastTV2Calc:0,tv2Locks:{},lastBgSave:0
+tv2Symbols:null,lastTV2Calc:0,tv2Locks:{},lastBgSave:0,
+audioCtxResumed:false,contextMenuKey:null
 };
 function g2j(gy,gm,gd){
 var gdm=[0,31,59,90,120,151,181,212,243,273,304,334];
@@ -142,8 +144,11 @@ if(ST.sectorMap[cs])return'\u06AF\u0631\u0648\u0647 '+cs+' \u00B7 '+ST.sectorMap
 return'\u06AF\u0631\u0648\u0647 '+cs;
 }
 function saveHiddenSectors(){try{localStorage.setItem(ST.storagePrefix+'hiddenSectors',JSON.stringify(ST.hiddenSectors));}catch(e){}}
+function saveHiddenSymbols(){try{localStorage.setItem(ST.storagePrefix+'hiddenSymbols',JSON.stringify(ST.hiddenSymbols));}catch(e){}}
 function isSectorVisible(cs){return ST.hiddenSectors.indexOf(String(cs))===-1;}
+function isSymbolHidden(key){return ST.hiddenSymbols.indexOf(key)!==-1;}
 function isSymbolVisible(key){
+if(isSymbolHidden(key))return false;
 var domEl=document.getElementById(key);
 if(!domEl||domEl.hidden)return false;
 var r=mw.AllRows[key];
@@ -250,11 +255,21 @@ if(cb==='realbuyavg')return d.colorVal.toFixed(1)+'\u066A';
 return fmtPct(d.colorVal);
 }
 var audioCtx=null;
+function ensureAudioCtx(){
+if(!audioCtx){
+try{audioCtx=new(window.AudioContext||window.webkitAudioContext)();}catch(e){}}
+if(audioCtx&&!ST.audioCtxResumed){
+try{
+if(audioCtx.state==='suspended'){audioCtx.resume();}
+ST.audioCtxResumed=true;
+}catch(e){}}
+}
 function playSound(type){
 if(!ST.notifSettings.sound)return;
+ensureAudioCtx();
+if(!audioCtx)return;
 var t=SOUND_TYPES[type]||SOUND_TYPES.classic;
-try{if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();
-if(audioCtx.state==='suspended')audioCtx.resume();
+try{
 var t0=audioCtx.currentTime;
 for(var i=0;i<t.freq.length;i++){
 var osc=audioCtx.createOscillator(),gain=audioCtx.createGain();
@@ -276,9 +291,10 @@ if(p==='granted')new Notification(title,{body:body});});}}catch(e){}
 }
 function beep(times){
 if(!ST.notifSettings.sound)return;
+ensureAudioCtx();
+if(!audioCtx)return;
 var t=SOUND_TYPES[ST.notifSettings.soundType]||SOUND_TYPES.classic;
-try{if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();
-if(audioCtx.state==='suspended')audioCtx.resume();
+try{
 var t0=audioCtx.currentTime;
 for(var i=0;i<times;i++){
 var osc=audioCtx.createOscillator(),gain=audioCtx.createGain();
@@ -314,15 +330,19 @@ if(!ST.notifSettings.queueAlerts){hideAlertBadge();return;}
 var threshold=ST.notifSettings.badgeThreshold||70;
 var totalAlert=pctTotal<threshold;
 var weightedAlert=pctWeighted<threshold;
-if(!totalAlert&&!weightedAlert){ST.alertLevel=null;hideAlertBadge();return;}
+if(!totalAlert&&!weightedAlert){
+if(pctTotal>=threshold&&pctWeighted>=threshold){ST.alertedChannels=[];ST.alertLevel=null;}
+hideAlertBadge();return;}
 var messages=[];
 if(totalAlert)messages.push('\u0635\u0641 \u062E\u0631\u06CC\u062F \u06A9\u0644: '+Math.round(pctTotal)+'\u066A');
 if(weightedAlert)messages.push('\u0635\u0641 \u062E\u0631\u06CC\u062F \u0647\u0645\u200C\u0648\u0632\u0646: '+Math.round(pctWeighted)+'\u066A');
 showAlertBadge(messages.join(' | '));
 var level=Math.min(pctTotal,pctWeighted);
-var levelStep=level<20?10:Math.ceil(level/10)*10;
-if(ST.alertLevel===null){ST.alertLevel=levelStep;fireAlert(levelStep,'\u26A0\uFE0F '+messages.join(' | '));}
-else if(levelStep<ST.alertLevel){ST.alertLevel=levelStep;fireAlert(levelStep,(levelStep<=20?'\uD83D\uDEA8 \u0628\u062D\u0631\u0627\u0646\u06CC: ':'\u26A0\uFE0F ')+messages.join(' | '));}
+var channel=Math.floor(level/10)*10;
+if(ST.alertedChannels.indexOf(channel)===-1){
+ST.alertedChannels.push(channel);
+ST.alertLevel=channel;
+fireAlert(channel,(channel<=20?'\uD83D\uDEA8 \u0628\u062D\u0631\u0627\u0646\u06CC: ':'\u26A0\uFE0F ')+messages.join(' | '));}
 }
 function showSymbolAlert(msg){
 var banner=el('hm-symbol-alerts');if(!banner)return;
@@ -358,6 +378,21 @@ try{var raw=localStorage.getItem(ST.storagePrefix+'qpeaks_'+td);
 ST.qPeaksCache=raw?JSON.parse(raw):{};}catch(e){ST.qPeaksCache={};}
 ST.qPeaksCacheTime=now;ST.qPeaksCacheDate=td;
 return ST.qPeaksCache;
+}
+function getMarketKeyFromFlow(flow){
+flow=parseInt(flow)||0;
+if(flow===1||flow===2)return'saham';
+if(flow===3)return'paye';
+if(flow===4)return'hagh';
+if(flow===5)return'oragh';
+if(flow===6)return'sandoogh';
+if(flow===7)return'kala';
+if(flow===8)return'ekhtiar';
+if(flow===9)return'ati';
+if(flow===10)return'tal';
+if(flow===11)return'energy';
+if(flow===12)return'housing';
+return null;
 }
 function storageSave(){
 try{
@@ -413,6 +448,42 @@ localStorage.setItem(ST.storagePrefix+'daily',JSON.stringify(daily));
 saveIntradayBucket(todayKey,now,tvalSum,pctReal,pctLegal,mcapSum);
 }catch(e){}
 }
+function storageSave6Min(){
+try{
+var todayKey=todayJStr(),now=Date.now();
+var keys=Object.keys(mw.AllRows);
+var marketSums={};
+for(var i=0;i<SITE_FILTERS.length;i++){
+marketSums[SITE_FILTERS[i].short]=0;}
+for(var j=0;j<keys.length;j++){
+var key=keys[j],r=mw.AllRows[key];
+var tval=parseFloat(r.tval)||0;
+var flow=parseInt(r.flow)||0;
+var mKey=getMarketKeyFromFlow(flow);
+if(mKey&&marketSums.hasOwnProperty(mKey)){
+marketSums[mKey]+=tval;}}
+var raw=localStorage.getItem(ST.storagePrefix+'market6min_'+todayKey);
+var arr=raw?JSON.parse(raw):[];
+var d=new Date(now),minute=d.getHours()*60+d.getMinutes();
+var bucketMin=Math.floor(minute/6)*6;
+var existing=null;
+for(var k=0;k<arr.length;k++){if(arr[k].m===bucketMin){existing=arr[k];break;}}
+if(existing){existing.v=marketSums;existing.ts=now;}
+else arr.push({m:bucketMin,v:marketSums,ts:now});
+arr.sort(function(a,b){return a.m-b.m;});
+localStorage.setItem(ST.storagePrefix+'market6min_'+todayKey,JSON.stringify(arr));
+var tj=todayJ();
+var cutoff=new Date(tj[0],tj[1]-1,tj[2]);cutoff.setDate(cutoff.getDate()-7);
+var cutoffJ=g2j(cutoff.getFullYear(),cutoff.getMonth()+1,cutoff.getDate());
+var cutoffKey=jKey(cutoffJ);
+var allKeys=Object.keys(localStorage);
+for(var m=0;m<allKeys.length;m++){
+var k2=allKeys[m];
+if(k2.indexOf(ST.storagePrefix+'market6min_')===0){
+var dateStr=k2.substring((ST.storagePrefix+'market6min_').length);
+if(dateStr<cutoffKey){localStorage.removeItem(k2);}}}
+}catch(e){}
+}
 function saveIntradayBucket(todayKey,now,tval,real,legal,marketCap){
 try{
 var raw=localStorage.getItem(ST.storagePrefix+'intraday_'+todayKey);
@@ -447,10 +518,11 @@ try{localStorage.setItem(ST.storagePrefix+'userPrefs',JSON.stringify({
 cfg:{sizeBy:CFG.sizeBy,colorBy:CFG.colorBy,colorRange:CFG.colorRange,customRange:CFG.customRange,
 showPercent:CFG.showPercent,showSectorLabel:CFG.showSectorLabel,minValue:CFG.minValue,
 gap:CFG.gap,refreshMs:CFG.refreshMs,groupMode:CFG.groupMode,sortBySize:CFG.sortBySize,
-sortByColor:CFG.sortByColor,intradayMode:CFG.intradayMode,mcapMode:CFG.mcapMode,
-removeOutliers:CFG.removeOutliers,removeMcapOutliers:CFG.removeMcapOutliers},
+sortByColor:CFG.sortByColor,reverseSize:CFG.reverseSize,intradayMode:CFG.intradayMode,mcapMode:CFG.mcapMode,
+removeOutliers:CFG.removeOutliers,removeMcapOutliers:CFG.removeMcapOutliers,
+intradayLogY:CFG.intradayLogY},
 siteFilterState:ST.siteFilterState,
-hiddenSectors:ST.hiddenSectors,activeTab:ST.activeTab,
+hiddenSectors:ST.hiddenSectors,hiddenSymbols:ST.hiddenSymbols,activeTab:ST.activeTab,
 notifSettings:ST.notifSettings,qwatchMode:ST.qwatchMode,
 watchlist:ST.watchlist,watchNotifs:ST.watchNotifs,watchThresholds:ST.watchThresholds,
 usdRate:ST.usdRate
@@ -462,6 +534,7 @@ if(!raw)return;var p=JSON.parse(raw);
 if(p.cfg){var k;for(k in p.cfg){if(p.cfg.hasOwnProperty(k)&&CFG.hasOwnProperty(k))CFG[k]=p.cfg[k];}}
 if(p.siteFilterState)ST.siteFilterState=p.siteFilterState;
 if(p.hiddenSectors)ST.hiddenSectors=p.hiddenSectors;
+if(p.hiddenSymbols)ST.hiddenSymbols=p.hiddenSymbols;
 if(p.activeTab)ST.activeTab=p.activeTab;
 if(p.notifSettings)ST.notifSettings=p.notifSettings;
 if(p.qwatchMode)ST.qwatchMode=p.qwatchMode;
@@ -565,6 +638,11 @@ if(metric==='rangeval'){var pmax=parseFloat(r.pmax)||0,pmin=parseFloat(r.pmin)||
 return Math.max(0,(pmax-pmin)*tv);}
 if(metric==='liquidity'){var tv2=parseFloat(r.tval)||0,mc=getMarketCap(r);
 return mc>0?(tv2/mc*100):0;}
+if(metric==='buycount'){
+if(mw.ClientType&&mw.ClientType[key]){
+var ct=mw.ClientType[key];
+return parseInt(ct.Buy_CountI)||0;}
+return 0;}
 if(mw.ClientType&&mw.ClientType[key]){
 var ct=mw.ClientType[key];
 var bI=parseFloat(ct.Buy_I_Volume)||0,bN=parseFloat(ct.Buy_N_Volume)||0;
@@ -701,6 +779,7 @@ else{
 if(CFG.sizeBy==='equal')sizeVal=1;
 else sizeVal=getMetric(key,r,CFG.sizeBy);
 colorVal=computeNormalColor(key,r,plp,pcp,pc,pl,qd1,qo1);}
+if(CFG.sizeBy==='buycount'&&sizeVal<=0)continue;
 if(!isQueuePlay&&sizeVal<CFG.minValue)continue;
 if(sizeVal<=0)sizeVal=isQueuePlay?0:1;
 result.push({key:key,name:r.l18||'',fullName:r.l30||'',
@@ -710,6 +789,13 @@ tno:tno,tvol:tvol,tval:tval,
 pmax:parseFloat(r.pmax)||0,pmin:parseFloat(r.pmin)||0,
 tmax:tmax,tmin:tmin,qd1:qd1,qo1:qo1,pd1:pd1,po1:po1,
 cs:cs,flow:flow,raw:r,qInfo:qInfo,queueData:queueData});}
+if(CFG.reverseSize&&result.length>0){
+var maxRS=0;
+for(var ri=0;ri<result.length;ri++){if(result[ri].sizeVal>maxRS)maxRS=result[ri].sizeVal;}
+if(maxRS>0){
+for(var rj=0;rj<result.length;rj++){
+var rsv=result[rj].sizeVal;
+result[rj].sizeVal=rsv>0?(maxRS/rsv):maxRS;}}}
 return result;
 }
 function applySnapshotDefaults(){
@@ -927,7 +1013,7 @@ var candleTT='<b>\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u0642\u06CC\u0645\u
 +'\u0622\u062E\u0631\u06CC\u0646: '+fmtPrice(pl)+' ('+fmtPct(pctLast)+')<br>'
 +'\u067E\u0627\u06CC\u0627\u0646\u06CC: '+fmtPrice(pc)+' ('+fmtPct(pctClose)+')<br>'
 +'\u062D\u0631\u06A9\u062A \u06F6\u06F0\u062B: '+triLabel;
-var h='<div style="position:relative;height:64px;margin:4px 0;background:linear-gradient(180deg,#0d1117,#131a24);border-radius:8px;border:1px solid #21262d;direction:ltr;" '+ttAttr(candleTT)+'>';
+var h='<div style="position:relative;height:64px;margin:4px 0;background:linear-gradient(180deg,#0d1117,#131a24);border-radius:8px;border:1px solid #21262d;direction:ltr;"'+ttAttr(candleTT)+'>';
 h+='<div style="position:absolute;top:30px;left:10px;right:10px;height:1px;background:#30363d;"></div>';
 h+='<div style="position:absolute;top:29px;left:'+pminPos+'%;width:'+(pmaxPos-pminPos)+'%;height:2px;background:'+cBody+';opacity:0.5;border-radius:1px;"></div>';
 h+='<div style="position:absolute;top:14px;height:32px;left:calc('+wickCenter+'% - 0.5px);width:1px;background:'+cBody+';opacity:0.7;"></div>';
@@ -1378,15 +1464,47 @@ var checked=ST.siteFilterState[f.short]?'checked':'';
 h+='<label class="hm-dd-item"><input type="checkbox" data-site-filter="'+f.short+'" '+checked+'> '+f.label+'</label>';}
 return h;
 }
+function showSymbolContextMenu(e,key){
+e.preventDefault();e.stopPropagation();
+ST.contextMenuKey=key;
+var menu=el('hm-context-menu');if(!menu)return;
+var r=mw.AllRows[key];
+var name=r?r.l18:key;
+menu.innerHTML='<div style="padding:6px 12px;font-weight:bold;color:#58a6ff;border-bottom:1px solid #30363d;font-size:11px;">'+name+'</div>'
++'<div class="hm-ctx-item" data-ctx-action="watch">\u0627\u0641\u0632\u0648\u062F\u0646 \u0628\u0647 \u062F\u06CC\u062F\u0647\u200C\u0628\u0627\u0646 \uD83D\uDC41\uFE0F</div>'
++'<div class="hm-ctx-item" data-ctx-action="hide" style="color:#ff6b6b;">\u062D\u0630\u0641 \u0627\u0632 \u0646\u0642\u0634\u0647 \u0628\u0627\u0632\u0627\u0631 \u2716</div>';
+menu.style.display='block';
+var mw2=el('tse-hm-wrap');
+var wr=mw2.getBoundingClientRect();
+var mx=e.clientX-wr.left,my=e.clientY-wr.top;
+menu.style.left=Math.min(mx,wr.width-180)+'px';
+menu.style.top=Math.min(my,wr.height-100)+'px';
+}
+function hideContextMenu(){
+var menu=el('hm-context-menu');if(menu)menu.style.display='none';
+ST.contextMenuKey=null;
+}
+function hideSymbolFromMap(key){
+if(ST.hiddenSymbols.indexOf(key)===-1){
+ST.hiddenSymbols.push(key);
+saveHiddenSymbols();saveUserPrefs();
+showToast('\u0646\u0645\u0627\u062F \u062D\u0630\u0641 \u0634\u062F. \u0628\u0631\u06AF\u0631\u062F\u0627\u0646\u062F\u0646 \u0627\u0632 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u2699\uFE0F','#d29922');
+render();}
+}
+function restoreHiddenSymbols(){
+ST.hiddenSymbols=[];saveHiddenSymbols();saveUserPrefs();
+showToast('\u0646\u0645\u0627\u062F\u0647\u0627\u06CC \u062D\u0630\u0641 \u0634\u062F\u0647 \u0628\u0631\u06AF\u0634\u062A\u0646\u062F','#238636');
+render();
+}
 function buildUI(){
 var wrap=document.createElement('div');wrap.id='tse-hm-wrap';
 wrap.style.cssText='position:fixed;top:20px;left:20px;z-index:999999;width:92vw;max-width:1550px;height:88vh;max-height:960px;background:#0d1117;border:1px solid #30363d;border-radius:12px;box-shadow:0 25px 80px rgba(0,0,0,0.7);font-family:Tahoma,Arial,sans-serif;display:flex;flex-direction:column;overflow:hidden;direction:rtl;';
-wrap.innerHTML='<div id="tse-hm-header" style="display:flex;align-items:center;gap:8px;padding:8px 14px;background:#161b22;border-bottom:1px solid #30363d;cursor:move;user-select:none;flex-wrap:wrap;"><span style="font-size:13px;font-weight:bold;color:#58a6ff;">\uD83D\uDDFA\uFE0F</span><div style="display:flex;gap:2px;"><button class="hm-tab hm-tab-active" id="hm-tab-map">\uD83D\uDDFA\uFE0F \u0646\u0642\u0634\u0647 \u0628\u0627\u0632\u0627\u0631</button><button class="hm-tab" id="hm-tab-value">\uD83D\uDCCA \u0627\u0631\u0632\u0634 \u0645\u0639\u0627\u0645\u0644\u0627\u062A</button><button class="hm-tab" id="hm-tab-watch">\uD83D\uDC41\uFE0F \u062F\u06CC\u062F\u0647\u200C\u0628\u0627\u0646</button><button class="hm-tab" id="hm-tab-qwatch">\uD83D\uDCC9 \u0635\u0641\u200C\u0628\u0627\u0646</button><button class="hm-tab" id="hm-tab-tv">\uD83D\uDCFA TV</button><button class="hm-tab" id="hm-tab-tv2">\uD83D\uDCFA TV2</button></div><span id="hm-alert-badge" style="display:none;align-items:center;gap:4px;background:#d29922;color:#000;padding:2px 10px;border-radius:6px;font-size:9px;font-weight:bold;">\u26A0\uFE0F <span id="hm-alert-text"></span></span><span id="hm-clock" style="font-size:10px;color:#8b949e;font-family:monospace;">--:--:--</span><span id="hm-count" style="font-size:10px;color:#8b949e;"></span><div style="margin-right:auto;display:flex;gap:5px;align-items:center;flex-wrap:wrap;"><button id="hm-btn-snapshot" class="hm-btn" style="width:auto;padding:0 10px;font-size:10px;">\u23F1\uFE0F \u0644\u062D\u0638\u0647 \u0627\u06A9\u0646\u0648\u0646</button><button id="hm-btn-snap60" class="hm-btn" style="width:auto;padding:0 10px;font-size:10px;">\u23F1\uFE0F \u06F6\u06F0 \u062B\u0627\u0646\u06CC\u0647</button><button id="hm-btn-q-all" class="hm-btn" style="width:auto;padding:0 8px;font-size:10px;">\uD83C\uDFAF \u0635\u0641\u200C\u0647\u0627</button><button id="hm-btn-q-buy" class="hm-btn" style="width:auto;padding:0 8px;font-size:10px;">\uD83D\uDFE2 \u0635\u0641 \u062E\u0631\u06CC\u062F</button><button id="hm-btn-q-sell" class="hm-btn" style="width:auto;padding:0 8px;font-size:10px;">\uD83D\uDD34 \u0635\u0641 \u0641\u0631\u0648\u0634</button><span id="hm-snapshot-time" style="font-size:9px;color:#58a6ff;"></span><button id="hm-btn-settings" class="hm-btn">\u2699\uFE0F</button><button id="hm-btn-minimize" class="hm-btn">\u2500</button><button id="hm-btn-fullscreen" class="hm-btn">\u26F6</button><button id="hm-btn-close" class="hm-btn">\u2715</button></div></div><div id="hm-symbol-alerts" style="display:none;background:#da3633;color:#fff;padding:6px 14px;font-size:10px;font-weight:bold;text-align:center;"></div><div id="tse-hm-toolbar" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:5px 14px;background:#161b22;border-bottom:1px solid #30363d;font-size:10px;color:#c9d1d9;"><div class="hm-dd" id="hm-dd-market"><button class="hm-dd-btn">\u0646\u0648\u0639 \u0628\u0627\u0632\u0627\u0631 \u25BE</button><div class="hm-dd-panel">'+buildMarketFilterHTML()+'</div></div><div class="hm-dd" id="hm-dd-group"><button class="hm-dd-btn">\u06AF\u0631\u0648\u0647\u200C\u0628\u0646\u062F\u06CC \u25BE</button><div class="hm-dd-panel"><label class="hm-dd-item"><input type="radio" name="hm-groupmode" value="grouped" checked> \u06AF\u0631\u0648\u0647\u200C\u0628\u0646\u062F\u06CC \u0635\u0646\u0627\u06CC\u0639</label><label class="hm-dd-item"><input type="radio" name="hm-groupmode" value="flat"> \u0628\u062F\u0648\u0646 \u06AF\u0631\u0648\u0647\u200C\u0628\u0646\u062F\u06CC</label><hr style="border-color:#30363d;margin:4px 0;"><label class="hm-dd-item"><input type="checkbox" id="hm-sort-size"> \u0686\u06CC\u062F\u0645\u0627\u0646 \u0633\u0627\u06CC\u0632\u06CC</label><label class="hm-dd-item"><input type="checkbox" id="hm-sort-color"> \u0686\u06CC\u062F\u0645\u0627\u0646 \u0631\u0646\u06AF\u06CC</label></div></div><label>\uD83D\uDCD0 \u0633\u0627\u06CC\u0632: <select id="hm-sizeby" class="hm-sel"><option value="tval">\u0627\u0631\u0632\u0634 \u0645\u0639\u0627\u0645\u0644\u0627\u062A</option><option value="tvol">\u062D\u062C\u0645</option><option value="tno">\u062A\u0639\u062F\u0627\u062F</option><option value="mcap">\u0627\u0631\u0632\u0634 \u0628\u0627\u0632\u0627\u0631</option><option value="equal">\u0647\u0645\u200C\u0648\u0632\u0646</option><option value="realbuy">\u062E\u0631\u06CC\u062F \u062D\u0642\u06CC\u0642\u06CC</option><option value="realsell">\u0641\u0631\u0648\u0634 \u062D\u0642\u06CC\u0642\u06CC</option><option value="realtotal">\u0645\u0639\u0627\u0645\u0644\u0627\u062A \u062D\u0642\u06CC\u0642\u06CC</option><option value="legalbuy">\u062E\u0631\u06CC\u062F \u062D\u0642\u0648\u0642\u06CC</option><option value="legalsell">\u0641\u0631\u0648\u0634 \u062D\u0642\u0648\u0642\u06CC</option><option value="legaltotal">\u0645\u0639\u0627\u0645\u0644\u0627\u062A \u062D\u0642\u0648\u0642\u06CC</option><option value="queuesize">\u0627\u0631\u0632\u0634 \u0635\u0641 \u0641\u0639\u0644\u06CC</option><option value="rangeval">\u0646\u0648\u0633\u0627\u0646 \u0631\u0648\u0632</option><option value="liquidity">\u0646\u0642\u062F\u0634\u0648\u0646\u062F\u06AF\u06CC \u066A</option><option value="companyprofit">\u0633\u0648\u062F \u0634\u0631\u06A9\u062A (TTM)</option><option value="pe">P/E (\u0645\u0639\u06A9\u0648\u0633)</option><option value="pc">\u0642\u06CC\u0645\u062A \u067E\u0627\u06CC\u0627\u0646\u06CC</option><option value="realbuyavg">\u0633\u0631\u0627\u0646\u0647 \u062E\u0631\u06CC\u062F \u062D\u0642\u06CC\u0642\u06CC</option><option value="realpower">\u0642\u062F\u0631\u062A \u062D\u0642\u06CC\u0642\u06CC</option></select></label><label>\uD83C\uDFA8 \u0631\u0646\u06AF: <select id="hm-colorby" class="hm-sel"><option value="plp">\u066A \u0622\u062E\u0631\u06CC\u0646</option><option value="pcp">\u066A \u067E\u0627\u06CC\u0627\u0646\u06CC</option><option value="plvspc">\u0622\u062E\u0631 \u0627\u0632 \u067E\u0627\u06CC\u0627\u0646</option><option value="queue">\u0642\u062F\u0631\u062A \u0635\u0641</option><option value="legal">\u0646\u0633\u0628\u062A \u062D\u0642\u06CC\u0642\u06CC</option><option value="realpower">\u0642\u062F\u0631\u062A \u062D\u0642\u06CC\u0642\u06CC</option><option value="realbuyavg">\u0633\u0631\u0627\u0646\u0647 \u062E\u0631\u06CC\u062F \u062D\u0642\u06CC\u0642\u06CC</option><option value="fromhigh">\u0641\u0627\u0635\u0644\u0647 \u0627\u0632 \u0633\u0642\u0641</option><option value="queuecolor">\u062C\u0647\u062A \u0635\u0641</option><option value="queuesize">\u0634\u062F\u062A \u0627\u0631\u0632\u0634 \u0635\u0641</option><option value="rangepos">\u0645\u0648\u0642\u0639\u06CC\u062A \u062F\u0631 \u062F\u0627\u0645\u0646\u0647</option><option value="volatility">\u0646\u0648\u0633\u0627\u0646 \u0631\u0648\u0632 \u066A</option></select></label><label>\uD83D\uDCCF \u062F\u0627\u0645\u0646\u0647: <select id="hm-range" class="hm-sel"><option value="auto" selected>\u062E\u0648\u062F\u06A9\u0627\u0631</option><option value="fixed3">\u00B1\u06F3\u066A</option><option value="fixed5">\u00B1\u06F5\u066A</option><option value="fixed7">\u00B1\u06F7\u066A</option><option value="custom">\u0633\u0641\u0627\u0631\u0634\u06CC</option></select></label><input type="number" id="hm-custom-range" value="5" min="0.5" max="20" step="0.5" style="width:45px;display:none;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:2px 4px;font-size:10px;"><label>\uD83C\uDFED \u0635\u0646\u0639\u062A: <select id="hm-sector" class="hm-sel"><option value="" selected>\u0647\u0645\u0647 \u0635\u0646\u0627\u06CC\u0639</option></select></label></div><div id="tse-hm-mapview" style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-height:0;"><div id="tse-hm-summary" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:5px 14px;background:linear-gradient(90deg,#0d1117,#101826);border-bottom:1px solid #21262d;font-size:10px;color:#c9d1d9;min-height:26px;"><span id="hm-sum-info" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;"></span></div><div id="tse-hm-body" style="flex:1;position:relative;overflow:hidden;background:#0d1117;min-height:0;"><div id="tse-hm-map" style="position:absolute;inset:0;padding:4px;"></div></div><div id="tse-hm-legend" style="display:flex;align-items:center;gap:8px;padding:6px 14px;background:#161b22;border-top:1px solid #30363d;font-size:9px;color:#8b949e;"><span>\u0645\u0646\u0641\u06CC</span><div style="flex:1;height:10px;border-radius:5px;background:linear-gradient(90deg,hsl(0,80%,35%),hsl(0,40%,50%),#3d4450,hsl(145,40%,50%),hsl(145,80%,35%));"></div><span>\u0645\u062B\u0628\u062A</span><span id="hm-range-label" style="margin-right:8px;color:#58a6ff;"></span><span style="color:'+C_REAL+';">\uD83D\uDD35 \u062D\u0642\u06CC\u0642\u06CC</span><span style="color:'+C_LEGAL+';">\uD83D\uDFE3 \u062D\u0642\u0648\u0642\u06CC</span><span id="hm-mode-label" style="margin-right:6px;color:#d29922;font-weight:bold;"></span></div></div><div id="tse-hm-valueview" style="flex:1;display:none;flex-direction:column;overflow:hidden;min-height:0;"><div id="hm-val-grid" style="flex:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:4px;padding:4px;min-height:0;"><div class="hm-panel"><div class="hm-panel-title" style="display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;">\uD83D\uDCC8 \u0627\u0631\u0632\u0634 \u0645\u0639\u0627\u0645\u0644\u0627\u062A \u0627\u0645\u0631\u0648\u0632 <button id="hm-btn-remove-outliers" class="hm-btn" style="width:auto;padding:0 10px;font-size:9px;">\uD83E\uDDF9 \u062D\u0630\u0641 \u067E\u0627\u0631\u0627\u0632\u06CC\u062A</button></div><div style="display:flex;align-items:center;gap:8px;padding:2px 8px;font-size:9px;color:#8b949e;flex-wrap:wrap;"><label style="display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="radio" name="hm-intraday-mode" value="percent" checked> \u062F\u0631\u0635\u062F\u06CC</label><label style="display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="radio" name="hm-intraday-mode" value="value"> \u0645\u0642\u062F\u0627\u0631\u06CC</label></div><div class="hm-cv-wrap"><canvas id="hm-cv-intraday"></canvas></div></div><div class="hm-panel"><div class="hm-panel-title">\uD83D\uDCCA \u0645\u0642\u0627\u06CC\u0633\u0647 \u06F3\u06F0 \u0631\u0648\u0632</div><div class="hm-cv-wrap"><canvas id="hm-cv-30day"></canvas></div></div><div class="hm-panel"><div class="hm-panel-title">\uD83D\uDFE2\uD83D\uDD34 \u0648\u0636\u0639\u06CC\u062A \u0635\u0641\u200C\u0647\u0627</div><div id="hm-queue-gauges" style="flex:1;display:flex;align-items:center;justify-content:center;gap:10px;padding:8px;min-height:0;overflow:auto;flex-wrap:wrap;"></div></div><div class="hm-panel"><div class="hm-panel-title" style="display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;">\uD83D\uDCB0 \u0627\u0631\u0632\u0634 \u06A9\u0644 \u0628\u0627\u0632\u0627\u0631 <button id="hm-btn-mcap-outliers" class="hm-btn" style="width:auto;padding:0 10px;font-size:9px;">\uD83E\uDDF9 \u062D\u0630\u0641 \u067E\u0627\u0631\u0627\u0632\u06CC\u062A</button> <button id="hm-btn-mcap-daily" class="hm-btn" style="width:auto;padding:0 10px;font-size:9px;">\u0631\u0648\u0632\u0627\u0646\u0647</button> <button id="hm-btn-mcap-monthly" class="hm-btn" style="width:auto;padding:0 10px;font-size:9px;">\u0645\u0627\u0647\u0627\u0646\u0647</button></div><div style="display:flex;align-items:center;gap:6px;padding:2px 8px;font-size:9px;color:#8b949e;flex-wrap:wrap;"><span>\u0642\u06CC\u0645\u062A \u062F\u0644\u0627\u0631 (\u0631\u06CC\u0627\u0644):</span><input type="number" id="hm-usd-rate" value="'+ST.usdRate+'" min="1000" step="1000" style="width:85px;background:#21262d;border:1px solid #30363d;color:#e3b341;border-radius:4px;padding:2px 4px;font-size:10px;font-weight:bold;"><span id="hm-mcap-usd" style="color:#e3b341;font-weight:bold;"></span><span id="hm-tval-usd" style="color:#8b949e;"></span><span id="hm-turnover" style="color:#e3b341;font-weight:bold;"></span></div><div class="hm-cv-wrap"><canvas id="hm-cv-marketcap"></canvas></div></div></div></div><div id="tse-hm-watchview" style="flex:1;display:none;flex-direction:column;overflow:hidden;min-height:0;"><div style="padding:8px 14px;background:#161b22;border-bottom:1px solid #30363d;"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><input id="hm-watch-search" placeholder="\u062C\u0633\u062A\u062C\u0648\u06CC \u0646\u0645\u0627\u062F..." style="flex:1;min-width:120px;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:6px 10px;font-size:10px;font-family:Tahoma;"><button id="hm-btn-symbol-list" class="hm-btn" style="width:auto;padding:0 12px;font-size:10px;">\uD83D\uDCCB \u0644\u06CC\u0633\u062A \u0646\u0645\u0627\u062F\u0647\u0627</button><span style="font-size:9px;color:#8b949e;" id="hm-watch-count">\u06F0/\u06F1\u06F0 \u0646\u0645\u0627\u062F</span></div><div id="hm-watch-results" style="display:none;background:#21262d;border:1px solid #30363d;border-radius:6px;margin-top:4px;max-height:200px;overflow-y:auto;"></div></div><div id="hm-watch-list" style="flex:1;overflow-y:auto;padding:8px;"></div></div><div id="tse-hm-qwatchview" style="flex:1;display:none;flex-direction:column;overflow:hidden;min-height:0;"><div style="padding:8px 14px;background:#161b22;border-bottom:1px solid #30363d;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;"><div style="display:flex;gap:4px;flex-wrap:wrap;"><button class="hm-btn" data-qw-mode="falling" style="width:auto;padding:0 12px;font-size:10px;">\u0635\u0641\u200C\u0647\u0627\u06CC \u062F\u0631 \u062D\u0627\u0644 \u0631\u06CC\u0632\u0634</button><button class="hm-btn" data-qw-mode="strongest" style="width:auto;padding:0 12px;font-size:10px;">\u0642\u0648\u06CC\u200C\u062A\u0631\u06CC\u0646 \u0635\u0641\u200C\u0647\u0627</button><button class="hm-btn" data-qw-mode="relative" style="width:auto;padding:0 12px;font-size:10px;">\u0646\u0633\u0628\u062A \u0628\u0647 \u0627\u0631\u0632\u0634 \u0634\u0631\u06A9\u062A</button><button class="hm-btn" data-qw-mode="destroyed" style="width:auto;padding:0 12px;font-size:10px;">\u0635\u0641 \u0646\u0627\u0628\u0648\u062F \u0634\u062F\u0647</button></div><button id="hm-btn-qwatch-reset" class="hm-btn" style="width:auto;padding:0 14px;font-size:10px;">\u21BA \u0628\u0627\u0632\u0646\u0634\u0627\u0646\u06CC</button></div><div id="hm-qwatch-grid" style="flex:1;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px;overflow-y:auto;"></div></div><div id="tse-hm-tvview" style="flex:1;display:none;flex-direction:column;overflow:hidden;min-height:0;"><div style="padding:8px 14px;background:#161b22;border-bottom:1px solid #30363d;"><b style="color:#58a6ff;font-size:12px;">\uD83D\uDCFA TV \u2014 \u06F1\u06F0 \u0646\u0645\u0627\u062F \u0628\u0631\u062A\u0631</b><span style="font-size:9px;color:#8b949e;margin-right:8px;">\u0628\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0647\u0631 \u06F1\u06F0 \u062B\u0627\u0646\u06CC\u0647</span></div><div id="hm-tv-list" style="flex:1;overflow-y:auto;padding:8px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;"></div></div><div id="tse-hm-tv2view" style="flex:1;display:none;flex-direction:column;overflow:hidden;min-height:0;"><div style="padding:8px 14px;background:#161b22;border-bottom:1px solid #30363d;"><b style="color:#58a6ff;font-size:12px;">\uD83D\uDCFA TV2 \u2014 \u06F1\u06F0 \u0645\u062B\u0628\u062A + \u06F1\u06F0 \u0645\u0646\u0641\u06CC</b><span style="font-size:9px;color:#8b949e;margin-right:8px;">\u0628\u0627\u0644\u0627\u062A\u0631\u06CC\u0646 \u0627\u0631\u0632\u0634 \u0645\u0639\u0627\u0645\u0644\u0627\u062A \u06F6\u06F0 \u062B\u0627\u0646\u06CC\u0647 \u00B7 \u062C\u0627\u0628\u062C\u0627\u06CC\u06CC \u0647\u0631 \u06F6\u06F0 \u062B\u0627\u0646\u06CC\u0647</span></div><div id="hm-tv2-grid" style="flex:1;overflow-y:auto;padding:8px;"></div></div><div id="hm-symbol-modal" style="display:none;position:fixed;inset:0;z-index:1000004;background:rgba(0,0,0,0.7);align-items:center;justify-content:center;"><div style="background:#161b22;border:1px solid #30363d;border-radius:12px;width:420px;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 25px 80px rgba(0,0,0,0.8);"><div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #30363d;"><span style="font-weight:bold;color:#58a6ff;font-size:13px;">\uD83D\uDCCB \u0627\u0646\u062A\u062E\u0627\u0628 \u0646\u0645\u0627\u062F</span><button id="hm-modal-close" class="hm-btn" style="width:26px;height:26px;">\u2715</button></div><div style="padding:8px 16px;"><input id="hm-modal-search" placeholder="\u062C\u0633\u062A\u062C\u0648..." style="width:100%;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:7px 10px;font-size:10px;font-family:Tahoma;box-sizing:border-box;"></div><div id="hm-modal-list" style="flex:1;overflow-y:auto;max-height:45vh;padding:0 8px;"></div><div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-top:1px solid #30363d;"><span id="hm-modal-count" style="font-size:10px;color:#8b949e;">\u06F0/\u06F1\u06F0</span><div style="display:flex;gap:6px;"><button id="hm-modal-cancel" class="hm-btn" style="width:auto;padding:0 14px;font-size:10px;">\u0627\u0646\u0635\u0631\u0627\u0641</button><button id="hm-modal-apply" class="hm-btn" style="width:auto;padding:0 14px;font-size:10px;background:#238636;border-color:#2ea043;">\u2713 \u0627\u0639\u0645\u0627\u0644</button></div></div></div></div><style>#tse-hm-wrap:fullscreen{width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;top:0!important;left:0!important;border-radius:0!important;}.hm-btn{background:#21262d;border:1px solid #30363d;color:#c9d1d9;width:28px;height:28px;border-radius:6px;cursor:pointer;font-size:13px;display:flex;align-items:center;justify-content:center;transition:all 0.2s;}.hm-btn:hover{background:#30363d;border-color:#58a6ff;}.hm-tab{background:#21262d;border:1px solid #30363d;color:#8b949e;padding:5px 14px;border-radius:6px 6px 0 0;cursor:pointer;font-size:11px;font-family:Tahoma,Arial,sans-serif;transition:all 0.2s;border-bottom:none;}.hm-tab:hover{background:#30363d;color:#c9d1d9;}.hm-tab-active{background:#0d1117;color:#58a6ff;border-color:#30363d;border-bottom:1px solid #0d1117;font-weight:bold;}.hm-sel{background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:3px 6px;font-size:10px;font-family:Tahoma,Arial,sans-serif;}.hm-dd{position:relative;display:inline-block;}.hm-dd-btn{background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:3px 8px;font-size:10px;font-family:Tahoma,Arial,sans-serif;cursor:pointer;}.hm-dd-btn:hover{background:#30363d;border-color:#58a6ff;}.hm-dd-panel{display:none;position:absolute;top:100%;right:0;background:#21262d;border:1px solid #30363d;border-radius:6px;padding:6px;z-index:100;min-width:160px;box-shadow:0 8px 20px rgba(0,0,0,0.5);max-height:250px;overflow-y:auto;}.hm-dd.open .hm-dd-panel{display:block;}.hm-dd-item{display:flex;align-items:center;gap:4px;padding:3px 4px;font-size:10px;cursor:pointer;white-space:nowrap;border-radius:4px;}.hm-dd-item:hover{background:#30363d;}#hm-val-grid{min-height:0;}#hm-val-grid>.hm-panel{min-height:0;min-width:0;}.hm-panel{background:#161b22;border:1px solid #30363d;border-radius:8px;display:flex;flex-direction:column;overflow:hidden;padding:6px;}.hm-panel-title{font-size:9px;color:#58a6ff;font-weight:bold;margin-bottom:4px;text-align:center;flex:0 0 auto;}.hm-cv-wrap{flex:1;position:relative;min-height:0;min-width:0;}.hm-cv-wrap canvas{position:absolute;inset:0;width:100%!important;height:100%!important;display:block;}.hm-sector{position:absolute;border:1px solid #3a4250;border-radius:4px;background:rgba(255,255,255,0.015);overflow:hidden;box-sizing:border-box;}.hm-sector-label{font-size:9px;color:#b0bcc9;padding:1px 5px;height:13px;line-height:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:rgba(13,17,23,0.8);direction:rtl;text-align:right;cursor:pointer;}.hm-sector-label:hover{background:#1f6feb;color:#fff;}.hm-backbar{position:absolute;top:0;left:0;right:0;height:22px;line-height:22px;background:linear-gradient(90deg,#1f6feb33,#a371f733);border-bottom:1px solid #30363d;color:#58a6ff;font-size:11px;font-weight:bold;text-align:center;cursor:pointer;z-index:30;}.hm-backbar:hover{background:#1f6feb55;color:#fff;}.hm-cell{position:absolute;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;border-radius:2px;box-sizing:border-box;line-height:1.18;padding:1px 2px;transition:filter 0.12s;}.hm-cell:hover{filter:brightness(1.35);z-index:20;outline:1px solid rgba(255,255,255,0.7);}.hm-cell-name{font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;text-shadow:0 1px 3px rgba(0,0,0,0.9);font-family:Tahoma,Arial,sans-serif;}.hm-cell-pct{white-space:nowrap;overflow:hidden;max-width:100%;opacity:0.95;text-shadow:0 1px 2px rgba(0,0,0,0.8);font-family:Tahoma,Arial,sans-serif;}[data-tt]{cursor:help;}#tse-hm-tooltip{position:absolute;z-index:1000002;background:#1c2128;border:1px solid #444c56;border-radius:10px;padding:12px 16px;font-family:Tahoma,Arial,sans-serif;font-size:11px;color:#e6edf3;direction:rtl;box-shadow:0 15px 40px rgba(0,0,0,0.6);pointer-events:none;display:none;max-width:600px;min-width:320px;width:max-content;}.hm-tt-grid{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:10px;}.hm-tt-grid span{white-space:nowrap;}.hm-tt-grid .k{color:#8b949e;}.hm-info-tip{background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:8px 12px;font-size:9px;color:#c9d1d9;max-width:320px;line-height:1.7;}.hm-info-tip b{color:#58a6ff;}#tse-hm-settings{position:fixed;z-index:1000003;background:#161b22;border:1px solid #30363d;border-radius:12px;padding:16px;font-family:Tahoma,Arial,sans-serif;font-size:11px;color:#c9d1d9;direction:rtl;box-shadow:0 20px 60px rgba(0,0,0,0.7);display:none;width:370px;max-height:85vh;overflow-y:auto;}.hm-set-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #21262d;}.hm-set-row label{color:#8b949e;}.hm-set-section{font-weight:bold;color:#58a6ff;margin:14px 0 8px;font-size:12px;border-bottom:2px solid #30363d;padding-bottom:4px;}.hm-hidden-item{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;margin:3px 0;background:#21262d;border-radius:6px;font-size:10px;}.hm-hidden-item .hm-remove{color:#ff1744;cursor:pointer;font-weight:bold;font-size:16px;line-height:1;padding:0 4px;border-radius:4px;}.hm-hidden-item .hm-remove:hover{background:rgba(255,23,68,0.2);}.hm-watch-result{padding:4px 8px;cursor:pointer;font-size:10px;border-bottom:1px solid #30363d;}.hm-watch-result:hover{background:#30363d;}</style>';
+wrap.innerHTML='<div id="tse-hm-header" style="display:flex;align-items:center;gap:8px;padding:8px 14px;background:#161b22;border-bottom:1px solid #30363d;cursor:move;user-select:none;flex-wrap:wrap;"><span style="font-size:13px;font-weight:bold;color:#58a6ff;">\uD83D\uDDFA\uFE0F</span><div style="display:flex;gap:2px;"><button class="hm-tab hm-tab-active" id="hm-tab-map">\uD83D\uDDFA\uFE0F \u0646\u0642\u0634\u0647 \u0628\u0627\u0632\u0627\u0631</button><button class="hm-tab" id="hm-tab-value">\uD83D\uDCCA \u0627\u0631\u0632\u0634 \u0645\u0639\u0627\u0645\u0644\u0627\u062A</button><button class="hm-tab" id="hm-tab-watch">\uD83D\uDC41\uFE0F \u062F\u06CC\u062F\u0647\u200C\u0628\u0627\u0646</button><button class="hm-tab" id="hm-tab-qwatch">\uD83D\uDCC9 \u0635\u0641\u200C\u0628\u0627\u0646</button><button class="hm-tab" id="hm-tab-tv">\uD83D\uDCFA TV</button><button class="hm-tab" id="hm-tab-tv2">\uD83D\uDCFA TV2</button></div><span id="hm-alert-badge" style="display:none;align-items:center;gap:4px;background:#d29922;color:#000;padding:2px 10px;border-radius:6px;font-size:9px;font-weight:bold;">\u26A0\uFE0F <span id="hm-alert-text"></span></span><span id="hm-clock" style="font-size:10px;color:#8b949e;font-family:monospace;">--:--:--</span><span id="hm-count" style="font-size:10px;color:#8b949e;"></span><div style="margin-right:auto;display:flex;gap:5px;align-items:center;flex-wrap:wrap;"><button id="hm-btn-snapshot" class="hm-btn" style="width:auto;padding:0 10px;font-size:10px;">\u23F1\uFE0F \u0644\u062D\u0638\u0647 \u0627\u06A9\u0646\u0648\u0646</button><button id="hm-btn-snap60" class="hm-btn" style="width:auto;padding:0 10px;font-size:10px;">\u23F1\uFE0F \u06F6\u06F0 \u062B\u0627\u0646\u06CC\u0647</button><button id="hm-btn-q-all" class="hm-btn" style="width:auto;padding:0 8px;font-size:10px;">\uD83C\uDFAF \u0635\u0641\u200C\u0647\u0627</button><button id="hm-btn-q-buy" class="hm-btn" style="width:auto;padding:0 8px;font-size:10px;">\uD83D\uDFE2 \u0635\u0641 \u062E\u0631\u06CC\u062F</button><button id="hm-btn-q-sell" class="hm-btn" style="width:auto;padding:0 8px;font-size:10px;">\uD83D\uDD34 \u0635\u0641 \u0641\u0631\u0648\u0634</button><span id="hm-snapshot-time" style="font-size:9px;color:#58a6ff;"></span><button id="hm-btn-settings" class="hm-btn">\u2699\uFE0F</button><button id="hm-btn-minimize" class="hm-btn">\u2500</button><button id="hm-btn-fullscreen" class="hm-btn">\u26F6</button><button id="hm-btn-close" class="hm-btn">\u2715</button></div></div><div id="hm-symbol-alerts" style="display:none;background:#da3633;color:#fff;padding:6px 14px;font-size:10px;font-weight:bold;text-align:center;"></div><div id="tse-hm-toolbar" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:5px 14px;background:#161b22;border-bottom:1px solid #30363d;font-size:10px;color:#c9d1d9;"><div class="hm-dd" id="hm-dd-market"><button class="hm-dd-btn">\u0646\u0648\u0639 \u0628\u0627\u0632\u0627\u0631 \u25BE</button><div class="hm-dd-panel">'+buildMarketFilterHTML()+'</div></div><div class="hm-dd" id="hm-dd-group"><button class="hm-dd-btn">\u06AF\u0631\u0648\u0647\u200C\u0628\u0646\u062F\u06CC \u25BE</button><div class="hm-dd-panel"><label class="hm-dd-item"><input type="radio" name="hm-groupmode" value="grouped" checked> \u06AF\u0631\u0648\u0647\u200C\u0628\u0646\u062F\u06CC \u0635\u0646\u0627\u06CC\u0639</label><label class="hm-dd-item"><input type="radio" name="hm-groupmode" value="flat"> \u0628\u062F\u0648\u0646 \u06AF\u0631\u0648\u0647\u200C\u0628\u0646\u062F\u06CC</label><hr style="border-color:#30363d;margin:4px 0;"><label class="hm-dd-item"><input type="checkbox" id="hm-sort-size"> \u0686\u06CC\u062F\u0645\u0627\u0646 \u0633\u0627\u06CC\u0632\u06CC</label><label class="hm-dd-item"><input type="checkbox" id="hm-sort-color"> \u0686\u06CC\u062F\u0645\u0627\u0646 \u0631\u0646\u06AF\u06CC</label></div></div><label>\uD83D\uDCD0 \u0633\u0627\u06CC\u0632: <select id="hm-sizeby" class="hm-sel"><optgroup label="\u0628\u0627\u0632\u0627\u0631"><option value="tval">\u0627\u0631\u0632\u0634 \u0645\u0639\u0627\u0645\u0644\u0627\u062A</option><option value="tvol">\u062D\u062C\u0645</option><option value="tno">\u062A\u0639\u062F\u0627\u062F</option><option value="mcap">\u0627\u0631\u0632\u0634 \u0628\u0627\u0632\u0627\u0631</option><option value="equal">\u0647\u0645\u200C\u0648\u0632\u0646</option></optgroup><optgroup label="\u062D\u0642\u06CC\u0642\u06CC"><option value="realbuy">\u062E\u0631\u06CC\u062F \u062D\u0642\u06CC\u0642\u06CC</option><option value="realsell">\u0641\u0631\u0648\u0634 \u062D\u0642\u06CC\u0642\u06CC</option><option value="realtotal">\u0645\u0639\u0627\u0645\u0644\u0627\u062A \u062D\u0642\u06CC\u0642\u06CC</option><option value="buycount">\u062A\u0639\u062F\u0627\u062F \u062E\u0631\u06CC\u062F\u0627\u0631 \u062D\u0642\u06CC\u0642\u06CC</option><option value="realbuyavg">\u0633\u0631\u0627\u0646\u0647 \u062E\u0631\u06CC\u062F \u062D\u0642\u06CC\u0642\u06CC</option><option value="realpower">\u0642\u062F\u0631\u062A \u062D\u0642\u06CC\u0642\u06CC</option></optgroup><optgroup label="\u062D\u0642\u0648\u0642\u06CC"><option value="legalbuy">\u062E\u0631\u06CC\u062F \u062D\u0642\u0648\u0642\u06CC</option><option value="legalsell">\u0641\u0631\u0648\u0634 \u062D\u0642\u0648\u0642\u06CC</option><option value="legaltotal">\u0645\u0639\u0627\u0645\u0644\u0627\u062A \u062D\u0642\u0648\u0642\u06CC</option></optgroup><optgroup label="\u0635\u0641"><option value="queuesize">\u0627\u0631\u0632\u0634 \u0635\u0641 \u0641\u0639\u0644\u06CC</option></optgroup><optgroup label="\u062A\u06A9\u0646\u06CC\u06A9\u0627\u0644 / \u0628\u0646\u06CC\u0627\u062F\u06CC"><option value="rangeval">\u0646\u0648\u0633\u0627\u0646 \u0631\u0648\u0632</option><option value="liquidity">\u0646\u0642\u062F\u0634\u0648\u0646\u062F\u06AF\u06CC \u066A</option><option value="companyprofit">\u0633\u0648\u062F \u0634\u0631\u06A9\u062A (TTM)</option><option value="pe">P/E (\u0645\u0639\u06A9\u0648\u0633)</option><option value="pc">\u0642\u06CC\u0645\u062A \u067E\u0627\u06CC\u0627\u0646\u06CC</option></optgroup></select></label><label style="display:inline-flex;align-items:center;gap:3px;font-size:10px;cursor:pointer;white-space:nowrap;"><input type="checkbox" id="hm-reverse-size"> \u0633\u0627\u06CC\u0632 \u0645\u0639\u06A9\u0648\u0633</label><label>\uD83C\uDFA8 \u0631\u0646\u06AF: <select id="hm-colorby" class="hm-sel"><option value="plp">\u066A \u0622\u062E\u0631\u06CC\u0646</option><option value="pcp">\u066A \u067E\u0627\u06CC\u0627\u0646\u06CC</option><option value="plvspc">\u0622\u062E\u0631 \u0627\u0632 \u067E\u0627\u06CC\u0627\u0646</option><option value="queue">\u0642\u062F\u0631\u062A \u0635\u0641</option><option value="legal">\u0646\u0633\u0628\u062A \u062D\u0642\u06CC\u0642\u06CC</option><option value="realpower">\u0642\u062F\u0631\u062A \u062D\u0642\u06CC\u0642\u06CC</option><option value="realbuyavg">\u0633\u0631\u0627\u0646\u0647 \u062E\u0631\u06CC\u062F \u062D\u0642\u06CC\u0642\u06CC</option><option value="fromhigh">\u0641\u0627\u0635\u0644\u0647 \u0627\u0632 \u0633\u0642\u0641</option><option value="queuecolor">\u062C\u0647\u062A \u0635\u0641</option><option value="queuesize">\u0634\u062F\u062A \u0627\u0631\u0632\u0634 \u0635\u0641</option><option value="rangepos">\u0645\u0648\u0642\u0639\u06CC\u062A \u062F\u0631 \u062F\u0627\u0645\u0646\u0647</option><option value="volatility">\u0646\u0648\u0633\u0627\u0646 \u0631\u0648\u0632 \u066A</option></select></label><label>\uD83D\uDCCF \u062F\u0627\u0645\u0646\u0647: <select id="hm-range" class="hm-sel"><option value="auto" selected>\u062E\u0648\u062F\u06A9\u0627\u0631</option><option value="fixed3">\u00B1\u06F3\u066A</option><option value="fixed5">\u00B1\u06F5\u066A</option><option value="fixed7">\u00B1\u06F7\u066A</option><option value="custom">\u0633\u0641\u0627\u0631\u0634\u06CC</option></select></label><input type="number" id="hm-custom-range" value="5" min="0.5" max="20" step="0.5" style="width:45px;display:none;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:2px 4px;font-size:10px;"><label>\uD83C\uDFED \u0635\u0646\u0639\u062A: <select id="hm-sector" class="hm-sel"><option value="" selected>\u0647\u0645\u0647 \u0635\u0646\u0627\u06CC\u0639</option></select></label></div><div id="tse-hm-mapview" style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-height:0;"><div id="tse-hm-summary" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:5px 14px;background:linear-gradient(90deg,#0d1117,#101826);border-bottom:1px solid #21262d;font-size:10px;color:#c9d1d9;min-height:26px;"><span id="hm-sum-info" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;"></span></div><div id="tse-hm-body" style="flex:1;position:relative;overflow:hidden;background:#0d1117;min-height:0;"><div id="tse-hm-map" style="position:absolute;inset:0;padding:4px;"></div></div><div id="tse-hm-legend" style="display:flex;align-items:center;gap:8px;padding:6px 14px;background:#161b22;border-top:1px solid #30363d;font-size:9px;color:#8b949e;"><span>\u0645\u0646\u0641\u06CC</span><div style="flex:1;height:10px;border-radius:5px;background:linear-gradient(90deg,hsl(0,80%,35%),hsl(0,40%,50%),#3d4450,hsl(145,40%,50%),hsl(145,80%,35%));"></div><span>\u0645\u062B\u0628\u062A</span><span id="hm-range-label" style="margin-right:8px;color:#58a6ff;"></span><span style="color:'+C_REAL+';">\uD83D\uDD35 \u062D\u0642\u06CC\u0642\u06CC</span><span style="color:'+C_LEGAL+';">\uD83D\uDFE3 \u062D\u0642\u0648\u0642\u06CC</span><span id="hm-mode-label" style="margin-right:6px;color:#d29922;font-weight:bold;"></span></div></div><div id="tse-hm-valueview" style="flex:1;display:none;flex-direction:column;overflow:hidden;min-height:0;"><div id="hm-val-grid" style="flex:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:4px;padding:4px;min-height:0;"><div class="hm-panel"><div class="hm-panel-title" style="display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;">\uD83D\uDCC8 \u0627\u0631\u0632\u0634 \u0645\u0639\u0627\u0645\u0644\u0627\u062A \u0627\u0645\u0631\u0648\u0632 <button id="hm-btn-remove-outliers" class="hm-btn" style="width:auto;padding:0 10px;font-size:9px;">\uD83E\uDDF9 \u062D\u0630\u0641 \u067E\u0627\u0631\u0627\u0632\u06CC\u062A</button> <label style="display:flex;align-items:center;gap:3px;cursor:pointer;font-size:9px;"><input type="checkbox" id="hm-log-y"> \u0644\u06AF\u0627\u0631\u06CC\u062A\u0645\u06CC</label></div><div style="display:flex;align-items:center;gap:8px;padding:2px 8px;font-size:9px;color:#8b949e;flex-wrap:wrap;"><label style="display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="radio" name="hm-intraday-mode" value="percent" checked> \u062F\u0631\u0635\u062F\u06CC</label><label style="display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="radio" name="hm-intraday-mode" value="value"> \u0645\u0642\u062F\u0627\u0631\u06CC</label></div><div class="hm-cv-wrap"><canvas id="hm-cv-intraday"></canvas></div></div><div class="hm-panel"><div class="hm-panel-title">\uD83D\uDCCA \u0627\u0631\u0632\u0634 \u0645\u0639\u0627\u0645\u0644\u0627\u062A \u06F6 \u062F\u0642\u06CC\u0642\u0647\u200C\u0627\u06CC</div><div class="hm-cv-wrap"><canvas id="hm-cv-6min"></canvas></div></div><div class="hm-panel"><div class="hm-panel-title">\uD83D\uDFE2\uD83D\uDD34 \u0648\u0636\u0639\u06CC\u062A \u0635\u0641\u200C\u0647\u0627</div><div id="hm-queue-gauges" style="flex:1;display:flex;align-items:center;justify-content:center;gap:10px;padding:8px;min-height:0;overflow:auto;flex-wrap:wrap;"></div></div><div class="hm-panel"><div class="hm-panel-title" style="display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;">\uD83D\uDCB0 \u0627\u0631\u0632\u0634 \u06A9\u0644 \u0628\u0627\u0632\u0627\u0631 <button id="hm-btn-mcap-outliers" class="hm-btn" style="width:auto;padding:0 10px;font-size:9px;">\uD83E\uDDF9 \u062D\u0630\u0641 \u067E\u0627\u0631\u0627\u0632\u06CC\u062A</button> <button id="hm-btn-mcap-daily" class="hm-btn" style="width:auto;padding:0 10px;font-size:9px;">\u0631\u0648\u0632\u0627\u0646\u0647</button> <button id="hm-btn-mcap-monthly" class="hm-btn" style="width:auto;padding:0 10px;font-size:9px;">\u0645\u0627\u0647\u0627\u0646\u0647</button></div><div style="display:flex;align-items:center;gap:6px;padding:2px 8px;font-size:9px;color:#8b949e;flex-wrap:wrap;"><span>\u0642\u06CC\u0645\u062A \u062F\u0644\u0627\u0631 (\u0631\u06CC\u0627\u0644):</span><input type="number" id="hm-usd-rate" value="'+ST.usdRate+'" min="1000" step="1000" style="width:85px;background:#21262d;border:1px solid #30363d;color:#e3b341;border-radius:4px;padding:2px 4px;font-size:10px;font-weight:bold;"><span id="hm-mcap-usd" style="color:#e3b341;font-weight:bold;"></span><span id="hm-tval-usd" style="color:#8b949e;"></span><span id="hm-turnover" style="color:#e3b341;font-weight:bold;"></span></div><div class="hm-cv-wrap"><canvas id="hm-cv-marketcap"></canvas></div></div></div></div><div id="tse-hm-watchview" style="flex:1;display:none;flex-direction:column;overflow:hidden;min-height:0;"><div style="padding:8px 14px;background:#161b22;border-bottom:1px solid #30363d;"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><input id="hm-watch-search" placeholder="\u062C\u0633\u062A\u062C\u0648\u06CC \u0646\u0645\u0627\u062F..." style="flex:1;min-width:120px;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:6px 10px;font-size:10px;font-family:Tahoma;"><button id="hm-btn-symbol-list" class="hm-btn" style="width:auto;padding:0 12px;font-size:10px;">\uD83D\uDCCB \u0644\u06CC\u0633\u062A \u0646\u0645\u0627\u062F\u0647\u0627</button><span style="font-size:9px;color:#8b949e;" id="hm-watch-count">\u06F0/\u06F1\u06F0 \u0646\u0645\u0627\u062F</span></div><div id="hm-watch-results" style="display:none;background:#21262d;border:1px solid #30363d;border-radius:6px;margin-top:4px;max-height:200px;overflow-y:auto;"></div></div><div id="hm-watch-list" style="flex:1;overflow-y:auto;padding:8px;"></div></div><div id="tse-hm-qwatchview" style="flex:1;display:none;flex-direction:column;overflow:hidden;min-height:0;"><div style="padding:8px 14px;background:#161b22;border-bottom:1px solid #30363d;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;"><div style="display:flex;gap:4px;flex-wrap:wrap;"><button class="hm-btn" data-qw-mode="falling" style="width:auto;padding:0 12px;font-size:10px;">\u0635\u0641\u200C\u0647\u0627\u06CC \u062F\u0631 \u062D\u0627\u0644 \u0631\u06CC\u0632\u0634</button><button class="hm-btn" data-qw-mode="strongest" style="width:auto;padding:0 12px;font-size:10px;">\u0642\u0648\u06CC\u200C\u062A\u0631\u06CC\u0646 \u0635\u0641\u200C\u0647\u0627</button><button class="hm-btn" data-qw-mode="relative" style="width:auto;padding:0 12px;font-size:10px;">\u0646\u0633\u0628\u062A \u0628\u0647 \u0627\u0631\u0632\u0634 \u0634\u0631\u06A9\u062A</button><button class="hm-btn" data-qw-mode="destroyed" style="width:auto;padding:0 12px;font-size:10px;">\u0635\u0641 \u0646\u0627\u0628\u0648\u062F \u0634\u062F\u0647</button></div><button id="hm-btn-qwatch-reset" class="hm-btn" style="width:auto;padding:0 14px;font-size:10px;">\u21BA \u0628\u0627\u0632\u0646\u0634\u0627\u0646\u06CC</button></div><div id="hm-qwatch-grid" style="flex:1;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px;overflow-y:auto;"></div></div><div id="tse-hm-tvview" style="flex:1;display:none;flex-direction:column;overflow:hidden;min-height:0;"><div style="padding:8px 14px;background:#161b22;border-bottom:1px solid #30363d;"><b style="color:#58a6ff;font-size:12px;">\uD83D\uDCFA TV \u2014 \u06F1\u06F0 \u0646\u0645\u0627\u062F \u0628\u0631\u062A\u0631</b> <span style="font-size:9px;color:#8b949e;margin-right:8px;">\u0628\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0647\u0631 \u06F1\u06F0 \u062B\u0627\u0646\u06CC\u0647</span></div><div id="hm-tv-list" style="flex:1;overflow-y:auto;padding:8px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;"></div></div><div id="tse-hm-tv2view" style="flex:1;display:none;flex-direction:column;overflow:hidden;min-height:0;"><div style="padding:8px 14px;background:#161b22;border-bottom:1px solid #30363d;"><b style="color:#58a6ff;font-size:12px;">\uD83D\uDCFA TV2 \u2014 \u06F1\u06F0 \u0645\u062B\u0628\u062A + \u06F1\u06F0 \u0645\u0646\u0641\u06CC</b> <span style="font-size:9px;color:#8b949e;margin-right:8px;">\u0628\u0627\u0644\u0627\u062A\u0631\u06CC\u0646 \u0627\u0631\u0632\u0634 \u0645\u0639\u0627\u0645\u0644\u0627\u062A \u06F6\u06F0 \u062B\u0627\u0646\u06CC\u0647 \u00B7 \u062C\u0627\u0628\u062C\u0627\u06CC\u06CC \u0647\u0631 \u06F6\u06F0 \u062B\u0627\u0646\u06CC\u0647</span></div><div id="hm-tv2-grid" style="flex:1;overflow-y:auto;padding:8px;"></div></div><div id="hm-symbol-modal" style="display:none;position:fixed;inset:0;z-index:1000004;background:rgba(0,0,0,0.7);align-items:center;justify-content:center;"><div style="background:#161b22;border:1px solid #30363d;border-radius:12px;width:420px;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 25px 80px rgba(0,0,0,0.8);"><div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #30363d;"><span style="font-weight:bold;color:#58a6ff;font-size:13px;">\uD83D\uDCCB \u0627\u0646\u062A\u062E\u0627\u0628 \u0646\u0645\u0627\u062F</span><button id="hm-modal-close" class="hm-btn" style="width:26px;height:26px;">\u2715</button></div><div style="padding:8px 16px;"><input id="hm-modal-search" placeholder="\u062C\u0633\u062A\u062C\u0648..." style="width:100%;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:7px 10px;font-size:10px;font-family:Tahoma;box-sizing:border-box;"></div><div id="hm-modal-list" style="flex:1;overflow-y:auto;max-height:45vh;padding:0 8px;"></div><div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-top:1px solid #30363d;"><span id="hm-modal-count" style="font-size:10px;color:#8b949e;">\u06F0/\u06F1\u06F0</span><div style="display:flex;gap:6px;"><button id="hm-modal-cancel" class="hm-btn" style="width:auto;padding:0 14px;font-size:10px;">\u0627\u0646\u0635\u0631\u0627\u0641</button><button id="hm-modal-apply" class="hm-btn" style="width:auto;padding:0 14px;font-size:10px;background:#238636;border-color:#2ea043;">\u2713 \u0627\u0639\u0645\u0627\u0644</button></div></div></div></div><div id="hm-context-menu" style="display:none;position:absolute;z-index:1000005;background:#1c2128;border:1px solid #444c56;border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,0.6);min-width:160px;overflow:hidden;"></div><style>#tse-hm-wrap:fullscreen{width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;top:0!important;left:0!important;border-radius:0!important;}.hm-btn{background:#21262d;border:1px solid #30363d;color:#c9d1d9;width:28px;height:28px;border-radius:6px;cursor:pointer;font-size:13px;display:flex;align-items:center;justify-content:center;transition:all 0.2s;}.hm-btn:hover{background:#30363d;border-color:#58a6ff;}.hm-tab{background:#21262d;border:1px solid #30363d;color:#8b949e;padding:5px 14px;border-radius:6px 6px 0 0;cursor:pointer;font-size:11px;font-family:Tahoma,Arial,sans-serif;transition:all 0.2s;border-bottom:none;}.hm-tab:hover{background:#30363d;color:#c9d1d9;}.hm-tab-active{background:#0d1117;color:#58a6ff;border-color:#30363d;border-bottom:1px solid #0d1117;font-weight:bold;}.hm-sel{background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:3px 6px;font-size:10px;font-family:Tahoma,Arial,sans-serif;}.hm-dd{position:relative;display:inline-block;}.hm-dd-btn{background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:3px 8px;font-size:10px;font-family:Tahoma,Arial,sans-serif;cursor:pointer;}.hm-dd-btn:hover{background:#30363d;border-color:#58a6ff;}.hm-dd-panel{display:none;position:absolute;top:100%;right:0;background:#21262d;border:1px solid #30363d;border-radius:6px;padding:6px;z-index:100;min-width:160px;box-shadow:0 8px 20px rgba(0,0,0,0.5);max-height:250px;overflow-y:auto;}.hm-dd.open .hm-dd-panel{display:block;}.hm-dd-item{display:flex;align-items:center;gap:4px;padding:3px 4px;font-size:10px;cursor:pointer;white-space:nowrap;border-radius:4px;}.hm-dd-item:hover{background:#30363d;}#hm-val-grid{min-height:0;}#hm-val-grid>.hm-panel{min-height:0;min-width:0;}.hm-panel{background:#161b22;border:1px solid #30363d;border-radius:8px;display:flex;flex-direction:column;overflow:hidden;padding:6px;}.hm-panel-title{font-size:9px;color:#58a6ff;font-weight:bold;margin-bottom:4px;text-align:center;flex:0 0 auto;}.hm-cv-wrap{flex:1;position:relative;min-height:0;min-width:0;}.hm-cv-wrap canvas{position:absolute;inset:0;width:100%!important;height:100%!important;display:block;}.hm-sector{position:absolute;border:1px solid #3a4250;border-radius:4px;background:rgba(255,255,255,0.015);overflow:hidden;box-sizing:border-box;}.hm-sector-label{font-size:9px;color:#b0bcc9;padding:1px 5px;height:13px;line-height:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:rgba(13,17,23,0.8);direction:rtl;text-align:right;cursor:pointer;}.hm-sector-label:hover{background:#1f6feb;color:#fff;}.hm-backbar{position:absolute;top:0;left:0;right:0;height:22px;line-height:22px;background:linear-gradient(90deg,#1f6feb33,#a371f733);border-bottom:1px solid #30363d;color:#58a6ff;font-size:11px;font-weight:bold;text-align:center;cursor:pointer;z-index:30;}.hm-backbar:hover{background:#1f6feb55;color:#fff;}.hm-cell{position:absolute;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;border-radius:2px;box-sizing:border-box;line-height:1.18;padding:1px 2px;transition:filter 0.12s;}.hm-cell:hover{filter:brightness(1.35);z-index:20;outline:1px solid rgba(255,255,255,0.7);}.hm-cell-name{font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;text-shadow:0 1px 3px rgba(0,0,0,0.9);font-family:Tahoma,Arial,sans-serif;}.hm-cell-pct{white-space:nowrap;overflow:hidden;max-width:100%;opacity:0.95;text-shadow:0 1px 2px rgba(0,0,0,0.8);font-family:Tahoma,Arial,sans-serif;}[data-tt]{cursor:help;}#tse-hm-tooltip{position:absolute;z-index:1000002;background:#1c2128;border:1px solid #444c56;border-radius:10px;padding:12px 16px;font-family:Tahoma,Arial,sans-serif;font-size:11px;color:#e6edf3;direction:rtl;box-shadow:0 15px 40px rgba(0,0,0,0.6);pointer-events:none;display:none;max-width:600px;min-width:320px;width:max-content;}.hm-tt-grid{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:10px;}.hm-tt-grid span{white-space:nowrap;}.hm-tt-grid .k{color:#8b949e;}.hm-info-tip{background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:8px 12px;font-size:9px;color:#c9d1d9;max-width:320px;line-height:1.7;}.hm-info-tip b{color:#58a6ff;}#tse-hm-settings{position:fixed;z-index:1000003;background:#161b22;border:1px solid #30363d;border-radius:12px;padding:16px;font-family:Tahoma,Arial,sans-serif;font-size:11px;color:#c9d1d9;direction:rtl;box-shadow:0 20px 60px rgba(0,0,0,0.7);display:none;width:370px;max-height:85vh;overflow-y:auto;}.hm-set-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #21262d;}.hm-set-row label{color:#8b949e;}.hm-set-section{font-weight:bold;color:#58a6ff;margin:14px 0 8px;font-size:12px;border-bottom:2px solid #30363d;padding-bottom:4px;}.hm-hidden-item{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;margin:3px 0;background:#21262d;border-radius:6px;font-size:10px;}.hm-hidden-item .hm-remove{color:#ff1744;cursor:pointer;font-weight:bold;font-size:16px;line-height:1;padding:0 4px;border-radius:4px;}.hm-hidden-item .hm-remove:hover{background:rgba(255,23,68,0.2);}.hm-watch-result{padding:4px 8px;cursor:pointer;font-size:10px;border-bottom:1px solid #30363d;}.hm-watch-result:hover{background:#30363d;}.hm-ctx-item{padding:8px 14px;font-size:11px;cursor:pointer;font-family:Tahoma;}.hm-ctx-item:hover{background:#30363d;}</style>';
 document.body.appendChild(wrap);
 var tooltip=document.createElement('div');tooltip.id='tse-hm-tooltip';
 wrap.appendChild(tooltip);
 var settings=document.createElement('div');settings.id='tse-hm-settings';
-settings.innerHTML='<div style="font-weight:bold;color:#58a6ff;margin-bottom:12px;font-size:14px;">\u2699\uFE0F \u062A\u0646\u0638\u06CC\u0645\u0627\u062A</div><div class="hm-set-section">\uD83D\uDDFA\uFE0F \u0646\u0645\u0627\u06CC\u0634 \u0646\u0642\u0634\u0647</div><div class="hm-set-row"><label>\u0646\u0645\u0627\u06CC\u0634 \u062F\u0631\u0635\u062F \u062F\u0627\u062E\u0644 \u0633\u0644\u0648\u0644</label><input type="checkbox" id="hm-set-pct" checked></div><div class="hm-set-row"><label>\u0646\u0645\u0627\u06CC\u0634 \u0628\u0631\u0686\u0633\u0628 \u0635\u0646\u0627\u06CC\u0639</label><input type="checkbox" id="hm-set-seclabel" checked></div><div class="hm-set-row"><label>\u062D\u062F\u0627\u0642\u0644 \u0627\u0631\u0632\u0634 \u0645\u0639\u0627\u0645\u0644\u0627\u062A</label><input type="number" id="hm-set-minval" value="0" min="0" step="1000000" style="width:110px;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:3px;font-size:10px;"></div><div class="hm-set-row"><label>\u0641\u0627\u0635\u0644\u0647 \u0633\u0644\u0648\u0644\u200C\u0647\u0627</label><input type="number" id="hm-set-gap" value="1" min="0" max="8" style="width:60px;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:3px;font-size:10px;"></div><div class="hm-set-section">\uD83D\uDD14 \u0646\u0648\u062A\u06CC\u0641\u06CC\u06A9\u06CC\u0634\u0646</div><div class="hm-set-row"><label>\u0641\u0639\u0627\u0644\u200C\u0633\u0627\u0632\u06CC</label><input type="checkbox" id="hm-ns-enabled"></div><div class="hm-set-row"><label>\u0635\u062F\u0627\u06CC \u0628\u0648\u0642</label><input type="checkbox" id="hm-ns-sound"></div><div class="hm-set-row"><label>\u0646\u0648\u0639 \u0635\u062F\u0627</label><select id="hm-ns-soundtype" class="hm-sel"><option value="classic">\u06A9\u0644\u0627\u0633\u06CC\u06A9</option><option value="rising">\u0635\u0639\u0648\u062F\u06CC</option><option value="alarm">\u0622\u0644\u0627\u0631\u0645</option><option value="soft">\u0645\u0644\u0627\u06CC\u0645</option><option value="double">\u062F\u0648\u0628\u0644</option></select></div><div class="hm-set-row"><label>\u0646\u0648\u062A\u06CC\u0641\u06CC\u06A9\u06CC\u0634\u0646 \u0645\u0631\u0648\u0631\u06AF\u0631</label><input type="checkbox" id="hm-ns-browser"></div><div class="hm-set-row"><label>\u0647\u0634\u062F\u0627\u0631 \u0635\u0641 \u0647\u0645\u200C\u0648\u0632\u0646</label><input type="checkbox" id="hm-ns-queue"></div><div class="hm-set-row"><label>\u0622\u0633\u062A\u0627\u0646\u0647 Badge (\u066A)</label><input type="number" id="hm-ns-badge-threshold" value="70" min="20" max="90" step="5" style="width:60px;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:3px;font-size:10px;"></div><div style="margin-bottom:8px;"><button id="hm-ns-test" class="hm-btn" style="width:auto;padding:0 14px;font-size:9px;">\uD83D\uDD0A \u062A\u0633\u062A \u0635\u062F\u0627</button></div><div class="hm-set-section">\uD83D\uDE48 \u0645\u062E\u0641\u06CC\u200C\u0633\u0627\u0632\u06CC \u06AF\u0631\u0648\u0647\u200C\u0647\u0627</div><div style="display:flex;gap:6px;margin-bottom:8px;"><input type="text" id="hm-hide-sector-input" placeholder="\u06A9\u062F \u06AF\u0631\u0648\u0647" style="flex:1;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:4px 8px;font-size:10px;font-family:Tahoma;"><button id="hm-hide-sector-btn" class="hm-btn" style="width:auto;padding:0 12px;font-size:9px;">\u0645\u062E\u0641\u06CC \u0634\u0648\u062F</button></div><div id="hm-hidden-list" style="max-height:150px;overflow-y:auto;"></div><div class="hm-set-section">\u23F1\uFE0F \u0628\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC</div><div class="hm-set-row"><label>\u0641\u0627\u0635\u0644\u0647 \u0628\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC</label><select id="hm-set-refresh" class="hm-sel"><option value="1000">\u06F1 \u062B\u0627\u0646\u06CC\u0647</option><option value="2000" selected>\u06F2 \u062B\u0627\u0646\u06CC\u0647</option><option value="3000">\u06F3 \u062B\u0627\u0646\u06CC\u0647</option><option value="5000">\u06F5 \u062B\u0627\u0646\u06CC\u0647</option><option value="10000">\u06F1\u06F0 \u062B\u0627\u0646\u06CC\u0647</option></select></div><div style="text-align:left;margin-top:14px;"><button id="hm-set-close" class="hm-btn" style="width:auto;padding:0 20px;">\u0628\u0633\u062A\u0646</button></div>';
+settings.innerHTML='<div style="font-weight:bold;color:#58a6ff;margin-bottom:12px;font-size:14px;">\u2699\uFE0F \u062A\u0646\u0638\u06CC\u0645\u0627\u062A</div><div class="hm-set-section">\uD83D\uDDFA\uFE0F \u0646\u0645\u0627\u06CC\u0634 \u0646\u0642\u0634\u0647</div><div class="hm-set-row"><label>\u0646\u0645\u0627\u06CC\u0634 \u062F\u0631\u0635\u062F \u062F\u0627\u062E\u0644 \u0633\u0644\u0648\u0644</label><input type="checkbox" id="hm-set-pct" checked></div><div class="hm-set-row"><label>\u0646\u0645\u0627\u06CC\u0634 \u0628\u0631\u0686\u0633\u0628 \u0635\u0646\u0627\u06CC\u0639</label><input type="checkbox" id="hm-set-seclabel" checked></div><div class="hm-set-row"><label>\u062D\u062F\u0627\u0642\u0644 \u0627\u0631\u0632\u0634 \u0645\u0639\u0627\u0645\u0644\u0627\u062A</label><input type="number" id="hm-set-minval" value="0" min="0" step="1000000" style="width:110px;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:3px;font-size:10px;"></div><div class="hm-set-row"><label>\u0641\u0627\u0635\u0644\u0647 \u0633\u0644\u0648\u0644\u200C\u0647\u0627</label><input type="number" id="hm-set-gap" value="1" min="0" max="8" style="width:60px;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:3px;font-size:10px;"></div><div class="hm-set-section">\uD83D\uDD14 \u0646\u0648\u062A\u06CC\u0641\u06CC\u06A9\u06CC\u0634\u0646</div><div class="hm-set-row"><label>\u0641\u0639\u0627\u0644\u200C\u0633\u0627\u0632\u06CC</label><input type="checkbox" id="hm-ns-enabled"></div><div class="hm-set-row"><label>\u0635\u062F\u0627\u06CC \u0628\u0648\u0642</label><input type="checkbox" id="hm-ns-sound"></div><div class="hm-set-row"><label>\u0646\u0648\u0639 \u0635\u062F\u0627</label><select id="hm-ns-soundtype" class="hm-sel"><option value="classic">\u06A9\u0644\u0627\u0633\u06CC\u06A9</option><option value="rising">\u0635\u0639\u0648\u062F\u06CC</option><option value="alarm">\u0622\u0644\u0627\u0631\u0645</option><option value="soft">\u0645\u0644\u0627\u06CC\u0645</option><option value="double">\u062F\u0648\u0628\u0644</option></select></div><div class="hm-set-row"><label>\u0646\u0648\u062A\u06CC\u0641\u06CC\u06A9\u06CC\u0634\u0646 \u0645\u0631\u0648\u0631\u06AF\u0631</label><input type="checkbox" id="hm-ns-browser"></div><div class="hm-set-row"><label>\u0647\u0634\u062F\u0627\u0631 \u0635\u0641 \u0647\u0645\u200C\u0648\u0632\u0646</label><input type="checkbox" id="hm-ns-queue"></div><div class="hm-set-row"><label>\u0622\u0633\u062A\u0627\u0646\u0647 Badge (\u066A)</label><input type="number" id="hm-ns-badge-threshold" value="70" min="20" max="90" step="5" style="width:60px;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:3px;font-size:10px;"></div><div style="margin-bottom:8px;"><button id="hm-ns-test" class="hm-btn" style="width:auto;padding:0 14px;font-size:9px;">\uD83D\uDD0A \u062A\u0633\u062A \u0635\u062F\u0627</button></div><div class="hm-set-section">\uD83D\uDE48 \u0645\u062E\u0641\u06CC\u200C\u0633\u0627\u0632\u06CC \u06AF\u0631\u0648\u0647\u200C\u0647\u0627</div><div style="display:flex;gap:6px;margin-bottom:8px;"><input type="text" id="hm-hide-sector-input" placeholder="\u06A9\u062F \u06AF\u0631\u0648\u0647" style="flex:1;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:4px;padding:4px 8px;font-size:10px;font-family:Tahoma;"><button id="hm-hide-sector-btn" class="hm-btn" style="width:auto;padding:0 12px;font-size:9px;">\u0645\u062E\u0641\u06CC \u0634\u0648\u062F</button></div><div id="hm-hidden-list" style="max-height:150px;overflow-y:auto;"></div><div class="hm-set-section">\u26A0\uFE0F \u0646\u0645\u0627\u062F\u0647\u0627\u06CC \u062D\u0630\u0641 \u0634\u062F\u0647</div><div style="margin-bottom:8px;"><button id="hm-btn-restore-symbols" class="hm-btn" style="width:auto;padding:0 14px;font-size:10px;background:#238636;border-color:#2ea043;">\u21BA \u0628\u0631\u06AF\u0631\u062F\u0627\u0646\u062F\u0646 \u0646\u0645\u0627\u062F\u0647\u0627\u06CC \u062D\u0630\u0641 \u0634\u062F\u0647</button><span id="hm-hidden-symbols-count" style="font-size:9px;color:#8b949e;margin-right:8px;"></span></div><div class="hm-set-section">\u23F1\uFE0F \u0628\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC</div><div class="hm-set-row"><label>\u0641\u0627\u0635\u0644\u0647 \u0628\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC</label><select id="hm-set-refresh" class="hm-sel"><option value="1000">\u06F1 \u062B\u0627\u0646\u06CC\u0647</option><option value="2000" selected>\u06F2 \u062B\u0627\u0646\u06CC\u0647</option><option value="3000">\u06F3 \u062B\u0627\u0646\u06CC\u0647</option><option value="5000">\u06F5 \u062B\u0627\u0646\u06CC\u0647</option><option value="10000">\u06F1\u06F0 \u062B\u0627\u0646\u06CC\u0647</option></select></div><div style="text-align:left;margin-top:14px;"><button id="hm-set-close" class="hm-btn" style="width:auto;padding:0 20px;">\u0628\u0633\u062A\u0646</button></div>';
 document.body.appendChild(settings);
 populateSectorDropdown();
 syncUIState();
@@ -1421,9 +1539,13 @@ var radios=document.querySelectorAll('input[name="hm-groupmode"]');
 for(var i=0;i<radios.length;i++)radios[i].checked=(radios[i].value===gm);
 var ss=el('hm-sort-size');if(ss)ss.checked=CFG.sortBySize;
 var sc=el('hm-sort-color');if(sc)sc.checked=CFG.sortByColor;
+var revCb=el('hm-reverse-size');if(revCb)revCb.checked=CFG.reverseSize;
 var usd=el('hm-usd-rate');if(usd)usd.value=ST.usdRate;
 var intraRadios=document.querySelectorAll('input[name="hm-intraday-mode"]');
 for(var j=0;j<intraRadios.length;j++)intraRadios[j].checked=(intraRadios[j].value===CFG.intradayMode);
+var logY=el('hm-log-y');if(logY)logY.checked=CFG.intradayLogY;
+var hsc=el('hm-hidden-symbols-count');
+if(hsc)hsc.textContent=ST.hiddenSymbols.length>0?'('+ST.hiddenSymbols.length+' \u0646\u0645\u0627\u062F \u062D\u0630\u0641 \u0634\u062F\u0647)':'';
 syncNotifUI();
 var btns=document.querySelectorAll('[data-qw-mode]');
 for(var i2=0;i2<btns.length;i2++)btns[i2].style.background=btns[i2].getAttribute('data-qw-mode')===ST.qwatchMode?'#1f6feb':'#21262d';
@@ -1759,14 +1881,19 @@ var cell=closestByClass(e.target,'hm-cell');
 if(!cell)return;
 try{window.open('http://www.tsetmc.com/Loader.aspx?ParTree=151311&i='+cell.dataset.key,'_blank');}catch(err){}
 });
+mapEl.addEventListener('contextmenu',function(e){
+var cell=closestByClass(e.target,'hm-cell');
+if(cell){showSymbolContextMenu(e,cell.dataset.key);}
+else hideContextMenu();
+});
 }
 function buildGaugeBox(o){
 var tt='<b>'+o.title+'</b><br><b>\u062D\u062F\u0627\u06A9\u062B\u0631:</b> '+fmtMoney(o.max)+'<br><b>\u0641\u0639\u0644\u06CC:</b> '+fmtMoney(o.cur)+' ('+o.pct+'\u066A)';
-return'<div style="text-align:center;min-width:100px;" '+ttAttr(tt)+'><div style="font-size:8px;color:'+o.color+';">'+o.title+'</div>'+(o.name?'<div style="font-size:11px;font-weight:bold;color:#e6edf3;">'+o.name+'</div>':'')+'<div style="font-size:9px;color:'+o.color+';">\u062D\u062F\u0627\u06A9\u062B\u0631: '+fmtMoney(o.max)+'</div><div style="font-size:9px;color:#c9d1d9;">\u0641\u0639\u0644\u06CC: '+fmtMoney(o.cur)+'</div><div style="width:44px;height:60px;border:2px solid '+o.color+';border-radius:8px;margin:3px auto;position:relative;overflow:hidden;background:'+o.color+'11;"><div style="position:absolute;bottom:0;width:100%;height:'+o.pct+'%;background:'+o.color+';transition:height 0.5s;"></div></div><div style="font-size:9px;color:#e6edf3;">'+o.pct+'\u066A</div></div>';
+return'<div style="text-align:center;min-width:100px;"'+ttAttr(tt)+'><div style="font-size:8px;color:'+o.color+';">'+o.title+'</div>'+(o.name?'<div style="font-size:11px;font-weight:bold;color:#e6edf3;">'+o.name+'</div>':'')+'<div style="font-size:9px;color:'+o.color+';">\u062D\u062F\u0627\u06A9\u062B\u0631: '+fmtMoney(o.max)+'</div><div style="font-size:9px;color:#c9d1d9;">\u0641\u0639\u0644\u06CC: '+fmtMoney(o.cur)+'</div><div style="width:44px;height:60px;border:2px solid '+o.color+';border-radius:8px;margin:3px auto;position:relative;overflow:hidden;background:'+o.color+'11;"><div style="position:absolute;bottom:0;width:100%;height:'+o.pct+'%;background:'+o.color+';transition:height 0.5s;"></div></div><div style="font-size:9px;color:#e6edf3;">'+o.pct+'\u066A</div></div>';
 }
 function buildWeightedGaugeBox(o){
 var tt='<b>'+o.title+'</b><br>\u0645\u06CC\u0627\u0646\u06AF\u06CC\u0646 \u062F\u0631\u0635\u062F \u0628\u0627\u0642\u06CC\u200C\u0645\u0627\u0646\u062F\u0647<br>\u062A\u0639\u062F\u0627\u062F: '+o.count+' \u0646\u0645\u0627\u062F';
-return'<div style="text-align:center;min-width:100px;" '+ttAttr(tt)+'><div style="font-size:8px;color:'+o.color+';">'+o.title+'</div><div style="font-size:9px;color:#c9d1d9;">'+o.count+' \u0646\u0645\u0627\u062F</div><div style="font-size:14px;font-weight:bold;color:'+o.color+';">'+o.pct+'\u066A</div><div style="font-size:8px;color:#8b949e;">\u0647\u0645\u200C\u0648\u0632\u0646 '+o.sideLabel+'</div><div style="width:44px;height:60px;border:2px solid '+o.color+';border-radius:8px;margin:3px auto;position:relative;overflow:hidden;background:'+o.color+'11;"><div style="position:absolute;bottom:0;width:100%;height:'+o.pct+'%;background:'+o.color+';transition:height 0.5s;"></div></div><div style="font-size:8px;color:#8b949e;">\u0628\u0627\u0642\u06CC \u0645\u0627\u0646\u062F\u0647</div></div>';
+return'<div style="text-align:center;min-width:100px;"'+ttAttr(tt)+'><div style="font-size:8px;color:'+o.color+';">'+o.title+'</div><div style="font-size:9px;color:#c9d1d9;">'+o.count+' \u0646\u0645\u0627\u062F</div><div style="font-size:14px;font-weight:bold;color:'+o.color+';">'+o.pct+'\u066A</div><div style="font-size:8px;color:#8b949e;">\u0647\u0645\u200C\u0648\u0632\u0646 '+o.sideLabel+'</div><div style="width:44px;height:60px;border:2px solid '+o.color+';border-radius:8px;margin:3px auto;position:relative;overflow:hidden;background:'+o.color+'11;"><div style="position:absolute;bottom:0;width:100%;height:'+o.pct+'%;background:'+o.color+';transition:height 0.5s;"></div></div><div style="font-size:8px;color:#8b949e;">\u0628\u0627\u0642\u06CC \u0645\u0627\u0646\u062F\u0647</div></div>';
 }
 function renderQueueGauges(){
 var container=el('hm-queue-gauges');if(!container)return;
@@ -1801,13 +1928,13 @@ html+=buildWeightedGaugeBox({title:'\u2696\uFE0F \u0647\u0645\u200C\u0648\u0632\
 html+=buildWeightedGaugeBox({title:'\u2696\uFE0F \u0647\u0645\u200C\u0648\u0632\u0646 \u0641\u0631\u0648\u0634',color:C_QS,pct:weightedSell,count:sellPcts.length,side:'sell',sideLabel:'\u0635\u0641 \u0641\u0631\u0648\u0634'});
 container.innerHTML=html;
 }
-function renderValueTab(){renderIntradayChart();render30DayChart();renderQueueGauges();renderMarketCapChart();}
+function renderValueTab(){renderIntradayChart();render6MinChart();renderQueueGauges();renderMarketCapChart();}
 function setupCanvas(id){
 var c=el(id);if(!c)return null;
 var wrap=c.parentElement;
 var w=Math.floor(wrap.clientWidth),h=Math.floor(wrap.clientHeight);
 if(w<50||h<50)return null;
-if(c.width!==w)c.width=w;if(c.height!==h)c.height=h;
+c.width=w;c.height=h;
 return{c:c,ctx:c.getContext('2d'),w:w,h:h};
 }
 function buildIntradaySeries(){
@@ -1858,6 +1985,7 @@ if(series.length===0){
 ctx.fillStyle='#8b949e';ctx.font='11px Tahoma';ctx.textAlign='center';
 ctx.fillText('\u062F\u0627\u062F\u0647\u200C\u0627\u06CC \u062F\u0631 \u062F\u0633\u062A\u0631\u0633 \u0646\u06CC\u0633\u062A',w/2,h/2);ctx.textAlign='left';return;}
 var isPercent=CFG.intradayMode==='percent';
+var useLogY=CFG.intradayLogY;
 var liveMC=computeMarketCapTotal();
 var padL=65,padR=15,padT=20,padB=25;
 var cw=w-padL-padR,ch=h-padT-padB;
@@ -1876,8 +2004,34 @@ var avg30=get30DayAvg();
 maxVal=5e14;
 if(dataMax>0){maxVal=dataMax*1.25;if(avg30&&avg30>maxVal)maxVal=avg30*1.1;}
 else if(avg30&&avg30>0)maxVal=avg30*1.1;}
+var minValForLog=isPercent?0.01:1e9;
+if(dataMax>0&&minValForLog>=dataMax)minValForLog=dataMax/10;
+if(minValForLog<=0)minValForLog=1;
+function mapLogY(val,minV,maxV,chH,pTop){
+if(val<=0)val=minV;
+if(minV<=0)minV=0.001;
+if(maxV<=minV)maxV=minV*10;
+var logMin=Math.log(minV);
+var logMax=Math.log(maxV);
+var logVal=Math.log(val);
+var ratio=(logVal-logMin)/(logMax-logMin);
+ratio=Math.max(0,Math.min(1,ratio));
+return pTop+chH*(1-ratio);
+}
 ctx.font='9px Tahoma';
-if(isPercent){
+if(useLogY){
+var logMin=Math.log(minValForLog);
+var logMax=Math.log(maxVal);
+var steps=5;
+for(var gi=0;gi<=steps;gi++){
+var logVal=logMin+(logMax-logMin)*(gi/steps);
+var val=Math.exp(logVal);
+var gy=mapLogY(val,minValForLog,maxVal,ch,padT);
+ctx.strokeStyle='#30363d';ctx.lineWidth=0.5;
+ctx.beginPath();ctx.moveTo(padL,gy);ctx.lineTo(w-padR,gy);ctx.stroke();
+ctx.textAlign='right';
+ctx.fillText(isPercent?val.toFixed(2)+'\u066A':fmtBT(val),padL-5,gy+3);}}
+else if(isPercent){
 var step=0.1;
 var steps=Math.floor(maxVal/step);
 if(steps>10)step=maxVal/5;
@@ -1899,6 +2053,15 @@ ctx.strokeStyle='#30363d';ctx.lineWidth=0.5;
 ctx.beginPath();ctx.moveTo(gx,padT);ctx.lineTo(gx,padT+ch);ctx.stroke();
 ctx.textAlign='center';ctx.fillText(hr+':00',gx,h-5);}
 ctx.textAlign='left';
+var dynamicMaxVal=0;
+for(var dm=0;dm<series.length;dm++){
+var m=series[dm].m;
+if(m<555)continue;
+var v=series[dm].t;
+if(isPercent){var mv=series[dm].mv||liveMC;v=mv>0?(series[dm].t/mv)*100:0;}
+var requiredMax=v*210/(m-540);
+if(requiredMax>dynamicMaxVal)dynamicMaxVal=requiredMax;}
+if(dynamicMaxVal>maxVal)maxVal=dynamicMaxVal*1.1;
 var x1230=padL+cw*((750-540)/360);
 ctx.strokeStyle='rgba(255,150,180,0.3)';ctx.lineWidth=1.5;ctx.setLineDash([5,5]);
 ctx.beginPath();ctx.moveTo(padL,padT+ch);ctx.lineTo(x1230,padT);ctx.stroke();ctx.setLineDash([]);
@@ -1906,13 +2069,17 @@ function minuteToX(m){return padL+cw*((m-540)/360);}
 function getVal(p){
 if(isPercent){var mv=p.mv||liveMC;return mv>0?(p.t/mv)*100:0;}
 return p.t;}
+function yPos(val){
+if(useLogY){
+return mapLogY(Math.max(val,minValForLog),minValForLog,maxVal,ch,padT);}
+return padT+ch-(ch*Math.min(val/maxVal,1));}
 if(!isPercent){
 function drawSeries(getter,color,lw){
 ctx.strokeStyle=color;ctx.lineWidth=lw;ctx.beginPath();
 var started=false;
 for(var p=0;p<series.length;p++){
 var x=minuteToX(series[p].m);
-var y=padT+ch-(ch*Math.min(getter(series[p])/maxVal,1));
+var y=yPos(getter(series[p]));
 if(!started){ctx.moveTo(x,y);started=true;}else ctx.lineTo(x,y);}
 ctx.stroke();}
 drawSeries(function(p){return p.t*(p.r/100);},C_REAL_FAINT,1.5);
@@ -1922,14 +2089,14 @@ ctx.beginPath();
 var started=false;
 for(var p2=0;p2<series.length;p2++){
 var x2=minuteToX(series[p2].m);
-var y2=padT+ch-(ch*Math.min(getVal(series[p2])/maxVal,1));
+var y2=yPos(getVal(series[p2]));
 if(!started){ctx.moveTo(x2,y2);started=true;}
 else ctx.lineTo(x2,y2);}
 ctx.stroke();
 if(series.length>0){
 var lastPt=series[series.length-1];
 var lastX=minuteToX(lastPt.m);
-var lastY=padT+ch-(ch*Math.min(getVal(lastPt)/maxVal,1));
+var lastY=yPos(getVal(lastPt));
 ctx.fillStyle='#ffffff';
 ctx.shadowColor='rgba(255,255,255,0.6)';ctx.shadowBlur=8;
 ctx.beginPath();ctx.arc(lastX,lastY,4.5,0,Math.PI*2);ctx.fill();
@@ -1943,7 +2110,7 @@ var dd=Math.abs(ST.intraPts[b].x-ST.intraHover);if(dd<bd){bd=dd;best=ST.intraPts
 if(best){
 ctx.strokeStyle='rgba(255,255,255,0.3)';ctx.lineWidth=1;
 ctx.beginPath();ctx.moveTo(best.x,padT);ctx.lineTo(best.x,padT+ch);ctx.stroke();
-var yT=padT+ch-(ch*Math.min(best.pct/maxVal,1));
+var yT=yPos(best.pct);
 ctx.fillStyle='#ffffff';ctx.beginPath();ctx.arc(best.x,yT,4,0,Math.PI*2);ctx.fill();
 var boxW=170,boxH=72,bx=best.x+10;
 if(bx+boxW>w-padR)bx=best.x-boxW-10;
@@ -1959,30 +2126,91 @@ ctx.fillStyle=C_REAL;ctx.fillText('\u062D\u0642\u06CC\u0642\u06CC: '+fmtMoney(be
 ctx.fillStyle=C_LEGAL;ctx.fillText('\u062D\u0642\u0648\u0642\u06CC: '+fmtMoney(best.l),bx+boxW-8,by+64);
 ctx.textAlign='left';}}
 }
-function render30DayChart(){
-var setup=setupCanvas('hm-cv-30day');if(!setup)return;
-var ctx=setup.ctx,w=setup.w,h=setup.h;ctx.clearRect(0,0,w,h);
-var daily=storageGetDaily(),keys=Object.keys(daily).sort();
-if(keys.length===0){ctx.fillStyle='#8b949e';ctx.font='12px Tahoma';ctx.textAlign='center';ctx.fillText('\u062F\u0627\u062F\u0647\u200C\u0627\u06CC \u0630\u062E\u06CC\u0631\u0647 \u0646\u0634\u062F\u0647',w/2,h/2);ctx.textAlign='right';return;}
-var padL=55,padR=10,padT=10,padB=45;
+function render6MinChart(){
+var setup=setupCanvas('hm-cv-6min');if(!setup)return;
+var ctx=setup.ctx,w=setup.w,h=setup.h;
+ctx.clearRect(0,0,w,h);
+var activeMarkets=[];
+for(var i=0;i<SITE_FILTERS.length;i++){
+if(ST.siteFilterState[SITE_FILTERS[i].short])activeMarkets.push(SITE_FILTERS[i].short);}
+var todayKey=todayJStr();
+var raw=localStorage.getItem(ST.storagePrefix+'market6min_'+todayKey);
+var savedArr=raw?JSON.parse(raw):[];
+var now=new Date();
+var currentMin=now.getHours()*60+now.getMinutes();
+var currentBucket=Math.floor(currentMin/6)*6;
+var dataMap={};
+for(var s=0;s<savedArr.length;s++){
+dataMap[savedArr[s].m]=savedArr[s].v;}
+var data=[];
+var allMinutes=Object.keys(dataMap).map(Number).sort(function(a,b){return a-b;});
+for(var m=0;m<allMinutes.length;m++){
+var min=allMinutes[m];
+var vObj=dataMap[min];
+var total=0;
+for(var am=0;am<activeMarkets.length;am++){
+total+=vObj[activeMarkets[am]]||0;}
+data.push({m:min,v:total});}
+var liveTotal=0;
+var keys=Object.keys(mw.AllRows);
+for(var lk=0;lk<keys.length;lk++){
+var lr=mw.AllRows[keys[lk]];
+var lflow=parseInt(lr.flow)||0;
+var lmKey=getMarketKeyFromFlow(lflow);
+if(lmKey&&activeMarkets.indexOf(lmKey)!==-1){
+liveTotal+=parseFloat(lr.tval)||0;}}
+var foundLive=false;
+for(var d=0;d<data.length;d++){
+if(data[d].m===currentBucket){data[d].v=liveTotal;foundLive=true;break;}}
+if(!foundLive){data.push({m:currentBucket,v:liveTotal});}
+var plotData=[];
+var prevV=0;
+for(var p=0;p<data.length;p++){
+var delta=Math.max(0,data[p].v-prevV);
+prevV=data[p].v;
+plotData.push({m:data[p].m,v:delta});}
+if(plotData.length===0){
+ctx.fillStyle='#8b949e';ctx.font='12px Tahoma';ctx.textAlign='center';
+ctx.fillText('\u062F\u0627\u062F\u0647\u200C\u0627\u06CC \u0646\u06CC\u0633\u062A',w/2,h/2);ctx.textAlign='right';return;}
+var padL=55,padR=10,padT=10,padB=25;
 var cw=w-padL-padR,ch=h-padT-padB;
-var maxVal=0;for(var i=0;i<keys.length;i++){if(daily[keys[i]].t>maxVal)maxVal=daily[keys[i]].t;}
+var maxVal=0;
+for(var i=0;i<plotData.length;i++){if(plotData[i].v>maxVal)maxVal=plotData[i].v;}
 maxVal*=1.1;if(maxVal<=0)maxVal=1;
-var barW=Math.max(4,Math.min(22,cw/keys.length-3));
+var totalVal=0;
+for(var j=0;j<plotData.length;j++){totalVal+=plotData[j].v;}
+var avgVal=plotData.length>0?(totalVal/plotData.length):0;
+var startMin=540,endMin=900;
+var totalMin=endMin-startMin;
 ctx.strokeStyle='#30363d';ctx.lineWidth=0.5;ctx.font='9px Tahoma';ctx.fillStyle='#8b949e';
-for(var i3=0;i3<=4;i3++){var y=padT+ch-(ch*i3/4);ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(w-padR,y);ctx.stroke();ctx.textAlign='right';ctx.fillText(fmtBT(maxVal*i3/4),padL-5,y+3);}
-for(var i2=0;i2<keys.length;i2++){
-var k=keys[i2],d=daily[k];
-var x=padL+(cw*(i2+0.5)/keys.length)-(barW/2);
-var totalH=ch*(d.t/maxVal),realH=totalH*(d.real/100),legalH=totalH*(d.legal/100);
-if(d.real>=d.legal){ctx.fillStyle=C_REAL_SOFT;ctx.fillRect(x,padT+ch-realH,barW,realH);ctx.fillStyle=C_LEGAL_SOFT;ctx.fillRect(x,padT+ch-totalH,barW,legalH);}
-else{ctx.fillStyle=C_LEGAL_SOFT;ctx.fillRect(x,padT+ch-legalH,barW,legalH);ctx.fillStyle=C_REAL_SOFT;ctx.fillRect(x,padT+ch-totalH,barW,realH);}
-var j=parseJKey(k);
-if(j){ctx.save();ctx.translate(x+barW/2,h-5);ctx.rotate(-Math.PI/4);ctx.fillStyle='#8b949e';ctx.font='8px Tahoma';ctx.textAlign='right';ctx.fillText(j[2]+' '+jMonthName(j[1]),0,0);ctx.restore();}}
+for(var i3=0;i3<=4;i3++){
+var y=padT+ch-(ch*i3/4);
+ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(w-padR,y);ctx.stroke();
+ctx.textAlign='right';ctx.fillText(fmtBT(maxVal*i3/4),padL-5,y+3);}
+for(var hr=9;hr<=15;hr++){
+var gx=padL+cw*((hr*60-startMin)/totalMin);
+ctx.strokeStyle='#30363d';ctx.lineWidth=0.5;
+ctx.beginPath();ctx.moveTo(gx,padT);ctx.lineTo(gx,padT+ch);ctx.stroke();
+ctx.textAlign='center';ctx.fillText(hr+':00',gx,h-5);}
+var pxPerMin=cw/totalMin;
+var minBarW=Math.max(1,Math.floor(pxPerMin*6*0.7));
+for(var i2=0;i2<plotData.length;i2++){
+var x=padL+pxPerMin*(plotData[i2].m-startMin);
+var barH=(plotData[i2].v/maxVal)*ch;
+var barColor=plotData[i2].v>=avgVal?'#00c853':'#ff1744';
+if(plotData[i2].m===currentBucket)barColor='#58a6ff';
+ctx.fillStyle=barColor;
+ctx.fillRect(x,padT+ch-barH,minBarW,barH);}
+ctx.strokeStyle=C_WARN;ctx.lineWidth=1;ctx.setLineDash([3,3]);
+var avgY=padT+ch-(ch*(avgVal/maxVal));
+ctx.beginPath();ctx.moveTo(padL,avgY);ctx.lineTo(w-padR,avgY);ctx.stroke();ctx.setLineDash([]);
+ctx.textAlign='right';ctx.font='9px Tahoma';ctx.fillStyle=C_WARN;
+ctx.fillText('\u0645\u06CC\u0627\u0646\u06AF\u06CC\u0646: '+fmtBT(avgVal),padL-5,avgY+3);
 }
 function renderMarketCapChart(){
 var setup=setupCanvas('hm-cv-marketcap');if(!setup)return;
-var ctx=setup.ctx,w=setup.w,h=setup.h;ctx.clearRect(0,0,w,h);
+var ctx=setup.ctx,w=setup.w,h=setup.h;
+ctx.clearRect(0,0,w,h);
 var liveMC=computeMarketCapTotal(),liveTval=computeTvalTotal();
 var usdEl=el('hm-usd-rate');
 if(usdEl&&usdEl.value)ST.usdRate=parseInt(usdEl.value,10)||DEFAULT_USD_RATE;
@@ -2026,11 +2254,11 @@ for(var gi=0;gi<=4;gi++){
 var y=padT+ch-(ch*gi/4);
 ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(w-padR,y);ctx.stroke();
 ctx.textAlign='right';ctx.fillText(fmtBT(minVal+(maxVal-minVal)*gi/4),padL-5,y+3);}
-for(var hr=9;hr<=15;hr++){
-var gx=padL+cw*((hr*60-540)/360);
+for(var hr2=9;hr2<=15;hr2++){
+var gx=padL+cw*((hr2*60-540)/360);
 ctx.strokeStyle='#30363d';ctx.lineWidth=0.5;
 ctx.beginPath();ctx.moveTo(gx,padT);ctx.lineTo(gx,padT+ch);ctx.stroke();
-ctx.textAlign='center';ctx.fillText(hr+':00',gx,h-5);}
+ctx.textAlign='center';ctx.fillText(hr2+':00',gx,h-5);}
 ctx.strokeStyle='#00bfa5';ctx.lineWidth=2;ctx.beginPath();
 for(var b3=0;b3<pts.length;b3++){
 var x=padL+cw*((pts[b3].m-540)/360);
@@ -2147,7 +2375,8 @@ var key=keys[i];
 if(!isSymbolVisible(key))continue;
 var r=mw.AllRows[key];
 var name=(r.l18||'')+' '+(r.l30||'');
-if(name.indexOf(q)!==-1)matches.push({key:key,name:r.l18||'',full:r.l30||''});}
+if(name.indexOf(q)===-1)continue;
+matches.push({key:key,name:r.l18||'',full:r.l30||''});}
 if(matches.length===0){res.style.display='none';return;}
 var html='';
 for(var m=0;m<matches.length;m++){
@@ -2162,6 +2391,18 @@ function bindAllEvents(wrap){
 bindMapEvents(el('tse-hm-map'));
 bindUnifiedTooltip(wrap);
 bindWatchSearch();
+var ctxMenu=el('hm-context-menu');
+if(ctxMenu){
+ctxMenu.addEventListener('click',function(e){
+var item=closestByClass(e.target,'hm-ctx-item');
+if(!item)return;
+var action=item.getAttribute('data-ctx-action');
+var key=ST.contextMenuKey;
+if(action==='watch'&&key){addWatchSymbol(key);showToast('\u0628\u0647 \u062F\u06CC\u062F\u0647\u200C\u0628\u0627\u0646 \u0627\u0636\u0627\u0641\u0647 \u0634\u062F','#238636');}
+if(action==='hide'&&key){hideSymbolFromMap(key);}
+hideContextMenu();});
+document.addEventListener('click',function(e){
+if(!closestByClass(e.target,'hm-context-menu'))hideContextMenu();});}
 var watchResultsEl=el('hm-watch-results');
 if(watchResultsEl){
 watchResultsEl.addEventListener('click',function(e){
@@ -2228,8 +2469,12 @@ CFG.sizeBy='equal';
 var sb=el('hm-sizeby');
 if(sb)sb.value='equal';}
 saveUserPrefs();render();});
+var reverseSizeCb=el('hm-reverse-size');
+if(reverseSizeCb)reverseSizeCb.addEventListener('change',function(){CFG.reverseSize=this.checked;saveUserPrefs();render();});
 var intraRadios=document.querySelectorAll('input[name="hm-intraday-mode"]');
 for(var ir=0;ir<intraRadios.length;ir++)intraRadios[ir].addEventListener('change',function(){CFG.intradayMode=this.value;saveUserPrefs();renderIntradayChart();});
+var logYCb=el('hm-log-y');
+if(logYCb)logYCb.addEventListener('change',function(){CFG.intradayLogY=this.checked;saveUserPrefs();renderIntradayChart();});
 var roBtn=el('hm-btn-remove-outliers');
 if(roBtn)roBtn.addEventListener('click',function(){
 CFG.removeOutliers=!CFG.removeOutliers;
@@ -2245,6 +2490,7 @@ sp.style.left=Math.max(10,wr.right-390)+'px';
 sp.style.top=Math.min(window.innerHeight-500,Math.max(10,wr.top+40))+'px';
 renderHiddenList();syncNotifUI();}});
 el('hm-set-close').addEventListener('click',function(){el('tse-hm-settings').style.display='none';});
+el('hm-btn-restore-symbols').addEventListener('click',restoreHiddenSymbols);
 el('hm-hide-sector-btn').addEventListener('click',function(){
 var code=el('hm-hide-sector-input').value.trim();
 if(code&&ST.hiddenSectors.indexOf(code)===-1){
@@ -2338,6 +2584,8 @@ clearTimeout(resizeTimer);
 resizeTimer=setTimeout(function(){switchTab(ST.activeTab);},200);});
 document.addEventListener('fullscreenchange',onFullscreenChange);
 document.addEventListener('webkitfullscreenchange',onFullscreenChange);
+document.addEventListener('click',function(){ensureAudioCtx();},{once:true});
+document.addEventListener('keydown',function(){ensureAudioCtx();},{once:true});
 }
 function mainLoop(){
 if(!ST.visible){ST.timer=setTimeout(mainLoop,CFG.refreshMs);return;}
@@ -2351,6 +2599,9 @@ ST.lastHistRec=nowMs;recordHistoryLight();}
 if(nowMs-(ST.lastBgSave||0)>=30000){
 ST.lastBgSave=nowMs;
 try{storageSave();}catch(e){}}
+if(nowMs-(ST.last6MinSave||0)>=360000){
+ST.last6MinSave=nowMs;
+try{storageSave6Min();}catch(e){}}
 checkSymbolThresholds();
 if(ST.activeTab==='map')render();
 else if(ST.activeTab==='value'){
